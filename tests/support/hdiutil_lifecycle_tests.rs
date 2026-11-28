@@ -1,6 +1,8 @@
 mod lifecycle {
     use super::attach;
-    use crate::hdiutil_attachment::{detach_while_owned, hdiutil_info, listing_evidence, Teardown};
+    use crate::hdiutil_attachment::{
+        confirmed_absence, detach_while_owned, hdiutil_info, listing_evidence, Teardown,
+    };
     use std::cell::RefCell;
     use std::fs::{self, File};
     use std::io;
@@ -14,10 +16,7 @@ mod lifecycle {
     const FAILING_PROBE_ROOT: &str = "FS_CORE_ATTACH_FAILING_PROBE_ROOT";
 
     fn own_info(image: &Path) -> Option<String> {
-        own_record(&hdiutil_info().unwrap(), image).map(str::to_owned)
-    }
-
-    fn own_record<'a>(info: &'a str, image: &Path) -> Option<&'a str> {
+        let info = hdiutil_info().unwrap();
         info.split("================================================")
             .find(|record| {
                 record.lines().any(|line| {
@@ -26,6 +25,7 @@ mod lifecycle {
                         .is_some_and(|(_, path)| Path::new(path.trim()) == image)
                 })
             })
+            .map(str::to_owned)
     }
 
     fn snapshot(label: &str, image: &Path) {
@@ -42,16 +42,22 @@ mod lifecycle {
         image: &Path,
         device: &str,
         mut info: impl FnMut() -> io::Result<String>,
-        _node_present: impl FnMut() -> io::Result<bool>,
+        mut node_present: impl FnMut() -> io::Result<bool>,
     ) -> bool {
-        let info = info().unwrap();
-        let record = own_record(&info, image);
+        let attached = confirmed_absence(image, device, &mut info, &mut node_present)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "hdiutil info [{label}] {} ({device}): {error}",
+                    image.display()
+                )
+            })
+            .is_none();
+        let state = if attached { "attached" } else { "not attached" };
         println!(
-            "hdiutil info [{label}] {} ({device}): {}",
-            image.display(),
-            record.unwrap_or("not attached")
+            "hdiutil info [{label}] {} ({device}): {state}",
+            image.display()
         );
-        record.is_some()
+        attached
     }
 
     fn signal(child: &Child, number: &str) {
