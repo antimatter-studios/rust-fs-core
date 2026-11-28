@@ -18,16 +18,21 @@
 //! inodes, SquashFS metablocks -- stay in its driver, behind that driver's
 //! [`PrimitiveAPI`] implementation.
 //!
+//! A volume on more than one device joins them into one source, and
+//! [`devices`] says which device holds each byte.
+//!
 //! [`conformance`] checks a driver's implementation against the contracts
 //! written here, over the driver's own test images. `docs/three-layers.md`
 //! is the narrative, and says how drivers pin this crate.
 
 pub mod conformance;
+pub mod devices;
 pub mod file;
 pub mod primitive;
 pub mod salvage;
 pub mod volume;
 
+pub use devices::{Device, DeviceExtent, DeviceMap, DeviceSpan, JoinedSource};
 pub use file::{DirEntry, FileAPI, Metadata, NodeKind, Timestamp};
 pub use primitive::{PrimitiveAPI, Salvage, Structure, StructureRole};
 pub use salvage::{

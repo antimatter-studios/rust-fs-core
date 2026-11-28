@@ -368,6 +368,7 @@ pub fn check_primitive<V: PrimitiveAPI>(volume: &V, limits: &Limits) -> Report {
         Err(error) => report.record("primitive.capabilities", false, error.to_string()),
     }
 
+    check_devices(volume, size, &mut report);
     check_hypotheses(volume, &mut report);
     check_structures(volume, &salvage, &capabilities, &mut report);
     let candidates = check_scan(&salvage, &capabilities, size, &mut report);
@@ -386,6 +387,22 @@ pub fn check_primitive<V: PrimitiveAPI>(volume: &V, limits: &Limits) -> Report {
     check_read_extent(&salvage, &capabilities, size, &mut report);
     check_materialize(volume, &salvage, &capabilities, size, &mut report);
     report
+}
+
+/// The device spans follow each other from offset 0 to the end of the
+/// source, so every extent on the source is on a device.
+fn check_devices<V: PrimitiveAPI>(volume: &V, size: u64, report: &mut Report) {
+    let map = volume.devices();
+    let end = map.devices.iter().try_fold(0u64, |at, device| {
+        (device.span.offset == at)
+            .then(|| device.span.end())
+            .flatten()
+    });
+    report.record(
+        "primitive.devices-cover-source",
+        !map.devices.is_empty() && end == Some(size),
+        format!("source {size}; devices {:?}", map.devices),
+    );
 }
 
 /// Every hypothesis the driver offers builds an adapter.

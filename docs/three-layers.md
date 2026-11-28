@@ -74,6 +74,7 @@ they reach is a `BlockRead`, which has no write method.
 |---|---|
 | `type Adapter: SalvageAdapter` | The format's salvage adapter: format context only, never a device. |
 | `source()` | The volume's source, lent read-only. |
+| `devices()` | The `DeviceMap` of the devices behind the source. Defaults to one device holding all of it; see below for more. |
 | `type Hypothesis` | What a caller may suppose about the geometry when the structures recording it are gone (block size, metadata start), in the format's own terms; plain serde data. `()` for a driver that never needs one. |
 | `adapter()` | The adapter for this volume, from whatever geometry survived; `SalvageError::NoGeometry` when none did. |
 | `hypotheses()` | Plausible hypotheses the driver infers from the surviving bytes, most likely first. Empty by default. |
@@ -126,6 +127,46 @@ stored, sent and compared. A plan's `digest()` is stable across platforms
 and releases; it is the same value rust-fs-exfat computed before the move.
 `PlanStep::Encoded` has its own tag in the canonical encoding, so a plan
 without one digests exactly as before.
+
+## Volumes on several devices -- `fs_core::layers::devices`
+
+EROFS with a device table and Btrfs over several devices place file data on
+more than one device. An `Extent` still names bytes of one source: the driver
+joins the devices end to end into one `JoinedSource`, a `BlockRead` like any
+other, and holds that as the volume's source.
+
+| Item | Contract |
+|---|---|
+| `Device::declared(name, length, source)` | One device at the length the format declares for it. `Device::missing(name, length)` is a device nobody has; `Device::new(name, source)` takes the source's length, for a format that records none. |
+| `JoinedSource::new(devices)` | The devices back to back, the first at offset 0. A read may cross a boundary. A missing device, or the bytes a short image lacks, fail to read, so walks still map them and materializing writes zeros flagged unreadable. |
+| `DeviceMap::joined(device, extent)` | Device address to source extent: what a walk emits for a chunk on another device. |
+| `DeviceMap::locate(extent)` | Source extent to device ranges: which devices hold it. |
+| `PrimitiveAPI::devices()` | The volume's map. Plain serde data, to store beside the evidence it explains. |
+
+The primary comes first, so its offsets are the same as on a single-device
+volume and the code that reads superblocks and metadata does not change. The
+others follow in an order the format records -- the EROFS device table slot,
+the Btrfs device id -- each at its declared length, so an offset does not
+depend on which devices are at hand. A multi-device volume's `size_bytes` is
+the joined size. The driver takes the other devices through a constructor of
+its own, since only it knows how many the format declares.
+
+Two other shapes were weighed:
+
+- A device index on `Extent`. `Extent` is a public struct with public fields
+  and no `#[non_exhaustive]`, so the field breaks every caller, and each verb,
+  plan step and consumer would have to carry the index and pick a source. A
+  plan's digest would change with it.
+- One volume per device, with the mapping above them. Extents of one file
+  would name different volumes, which is the same index in another place, and
+  a device without a superblock of its own (an EROFS blob device) is not a
+  volume.
+
+Joining keeps one address space, which the formats already use (the Btrfs
+chunk tree maps one logical space onto devices; EROFS gives each device a
+block range), adds only new types and a defaulted method, and leaves
+`read_extent`, plans, digests and conformance as they were. Conformance
+checks that the map covers the source (`primitive.devices-cover-source`).
 
 ## FileAPI -- `fs_core::layers::file`
 
@@ -218,9 +259,8 @@ The image formats have no salvage adapter yet (#526).
 
 ## Known limits
 
-- One source per volume. An `Extent` names bytes on the volume's one
-  `BlockRead`, so multi-device EROFS images and multi-device Btrfs walks end
-  `Broken` at the first extent on another device (#460).
+- The EROFS and Btrfs drivers do not yet join their devices, so their walks
+  end `Broken` at the first extent on another device (#460).
 - `Geometry::sector_size` means little for an image format (EROFS,
   SquashFS); such a driver reports 512, or its read granularity, with the
   allocation unit equal to its block size.

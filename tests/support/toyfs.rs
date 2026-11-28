@@ -17,11 +17,11 @@
 
 use fs_core::layers::{
     check_bounds, ApiError, Candidate, CandidateKind, CandidateState, Capabilities, ClusterLayout,
-    Damage, DamageKind, DamageReport, DirEntry, Encoding, Extent, ExtentWalk, Feature, FileAPI,
-    Geometry, Integrity, Metadata, NodeKind, OpenVolume, Parent, ParentClaim, PrimitiveAPI, Probe,
-    Recognition, SalvageAdapter, SalvageError, ScanReport, Severity, Sink, Structure,
-    StructureRole, SuperblockCopy, Tree, TreeNode, VolumeAPI, VolumeHealth, VolumeSupport, WalkEnd,
-    WalkExtent,
+    Damage, DamageKind, DamageReport, DeviceMap, DirEntry, Encoding, Extent, ExtentWalk, Feature,
+    FileAPI, Geometry, Integrity, Metadata, NodeKind, OpenVolume, Parent, ParentClaim,
+    PrimitiveAPI, Probe, Recognition, SalvageAdapter, SalvageError, ScanReport, Severity, Sink,
+    Structure, StructureRole, SuperblockCopy, Tree, TreeNode, VolumeAPI, VolumeHealth,
+    VolumeSupport, WalkEnd, WalkExtent,
 };
 use fs_core::BlockRead;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,8 @@ pub enum Bug {
     EncodedUndecoded,
     /// A name that is not UTF-8 is listed by its lossy text, not its bytes.
     LossyBytes,
+    /// The device map stops a block short of the source.
+    DevicesStopShort,
 }
 
 // ---------------------------------------------------------------- image ---
@@ -1013,6 +1015,12 @@ impl PrimitiveAPI for ToyVolume {
     type Adapter = ToyAdapter;
     /// The block count, the one thing the toy's geometry needs.
     type Hypothesis = u64;
+
+    fn devices(&self) -> DeviceMap {
+        let size = self.source.size_bytes();
+        let short = u64::from(self.has(Bug::DevicesStopShort)) * BLOCK;
+        DeviceMap::single("primary", size - short)
+    }
 
     fn source(&self) -> &dyn BlockRead {
         &self.source
