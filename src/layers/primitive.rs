@@ -7,6 +7,7 @@
 //! ([`PrimitiveAPI::structures`]) and the salvage verbs
 //! ([`SalvageAdapter`]), which every format answers in the same terms.
 
+use super::devices::DeviceMap;
 use super::salvage::{
     Candidate, Capabilities, Damage, DamageReport, Extent, ExtentWalk, ExtentWalkWithRanges,
     Integrity, MaterializeReport, Plan, PlanCheck, PlanReader, SalvageAdapter, SalvageError,
@@ -81,6 +82,14 @@ pub trait PrimitiveAPI: VolumeAPI {
 
     /// The source the volume reads, as a read-only device.
     fn source(&self) -> &dyn BlockRead;
+
+    /// The devices behind [`Self::source`], so an extent can be traced to
+    /// the one holding it. A volume on several devices joins them into a
+    /// [`JoinedSource`](super::JoinedSource) and returns its map. Defaults to
+    /// one device, named `"primary"`, holding the whole source.
+    fn devices(&self) -> DeviceMap {
+        DeviceMap::single("primary", self.source().size_bytes())
+    }
 
     /// The salvage adapter for this volume, built from whatever geometry
     /// survived. Fails with [`SalvageError::NoGeometry`] when none did.
