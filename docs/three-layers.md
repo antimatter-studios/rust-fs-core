@@ -189,6 +189,33 @@ report says how many ran. Conformance proves a driver keeps
 the contract's shape; whether it reads the format correctly still needs an
 independent oracle.
 
+## Shared salvage pieces, and what stays in a driver
+
+A salvage piece moves into this crate only when two drivers implement it the
+same way. A concept one driver needs stays in that driver. The test of a
+shared piece is a further driver that builds on it without changing it
+(#439). This is the comparison of the exFAT and NTFS drivers that decided
+each candidate.
+
+| Candidate | Where it lives | What the comparison found |
+|---|---|---|
+| Damage report | Shared: `Damage` and `DamageReport`, from `SalvageAdapter::report_damage` | Both drivers report the kind, severity, byte range, structure and detail through these types. |
+| The copy a damaged structure came from (primary, backup, mirror, journal) | Driver | `Damage` has no field for it. Both drivers name the copy in the `structure` text, each in its format's terms (`main boot region`, `backup boot sector`, `$MFT`). `SuperblockCopy::copy` numbers boot and superblock copies. A shared listing of alternate copies is #457. |
+| Coverage map: ranges explained, unknown, claimed twice or unreadable | Driver | Neither driver accounts for the whole device. exFAT lists cross-linked clusters as a salvage extension. NTFS rebuilds claimed cluster ranges from its records, merged, and its checker reports cross-links. |
+| Signature scan fed each driver's magic numbers and validators | Driver | Neither driver takes magic numbers or validators from a caller. Each `find_candidates` looks where its format puts records: NTFS in the records `$MFT` maps, exFAT for entry sets. |
+| Materialization plans and the positioned reader, with per-byte provenance and a stable hash | Shared: `layers::salvage::plan` (`Plan`, `Plan::digest`, `PlanReader`) and `MaterializeReport` | Both drivers use the trait's own `materialize` and give it their `cluster_layout`. |
+| Sector-rescue archive as a source, unread spans unknown | Driver | Only NTFS has a rescue archive, in its own format. exFAT has none, and neither offers a `BlockRead` over one. |
+
+The further driver is XFS. Its adapter (rust-fs-xfs#624) was built on the
+published 0.5.1 crate and passes the shared conformance sets with no change
+to the traits, the evidence types or the plan. The ext4 and EROFS pilots
+shaped the design before 0.5.0 (#454), and Btrfs reports led to conformance
+fixes in 0.5.1 (#462, #463), so those drivers are not that proof. A later XFS
+report about fixture memory (#493) added a source-based entry to the salvage
+conformance set, and changed no trait, evidence type or plan. A candidate left
+in a driver moves here when a second driver implements it the same way.
+The image formats have no salvage adapter yet (#526).
+
 ## Known limits
 
 - One source per volume. An `Extent` names bytes on the volume's one
