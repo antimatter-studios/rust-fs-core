@@ -181,6 +181,7 @@ pub fn detach_while_owned(
     image: &Path,
     device: &str,
     mut info: impl FnMut() -> io::Result<String>,
+    _node_present: impl FnMut() -> io::Result<bool>,
     mut detach: impl FnMut(bool) -> io::Result<Output>,
 ) -> io::Result<Teardown> {
     let listing = info()?;
@@ -361,14 +362,20 @@ impl Record {
         if !whole_device(&self.device) || !self.same_image()? {
             return Err(invalid("owned image identity changed; refusing teardown"));
         }
-        detach_while_owned(&self.image, &self.device, hdiutil_info, |force| {
-            let mut command = Command::new("/usr/bin/hdiutil");
-            command.arg("detach");
-            if force {
-                command.arg("-force");
-            }
-            command.arg(&self.device).output()
-        })
+        detach_while_owned(
+            &self.image,
+            &self.device,
+            hdiutil_info,
+            || Path::new(&self.device).try_exists(),
+            |force| {
+                let mut command = Command::new("/usr/bin/hdiutil");
+                command.arg("detach");
+                if force {
+                    command.arg("-force");
+                }
+                command.arg(&self.device).output()
+            },
+        )
     }
 }
 
