@@ -182,7 +182,7 @@ fn listed_in(info: &str, image: &Path, device: &str) -> io::Result<Listing> {
 
 /// Returns the listing that confirms the image is gone, or `None` if it
 /// still owns the recorded node.
-fn confirmed_absence(
+pub fn confirmed_absence(
     image: &Path,
     device: &str,
     info: &mut impl FnMut() -> io::Result<String>,
