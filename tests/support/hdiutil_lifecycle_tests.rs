@@ -326,6 +326,14 @@ mod lifecycle {
         info: impl Fn(usize) -> io::Result<String>,
         answers: &[bool],
     ) -> (io::Result<Teardown>, Vec<&'static str>) {
+        teardown_with_node(info, || Ok(false), answers)
+    }
+
+    fn teardown_with_node(
+        mut info: impl FnMut(usize) -> io::Result<String>,
+        node_present: impl FnMut() -> io::Result<bool>,
+        answers: &[bool],
+    ) -> (io::Result<Teardown>, Vec<&'static str>) {
         let calls = RefCell::new(Vec::new());
         let detaches = || {
             calls
@@ -342,6 +350,7 @@ mod lifecycle {
                 calls.borrow_mut().push("info");
                 info(run)
             },
+            node_present,
             |force| {
                 let succeeds = answers.get(detaches()) == Some(&true);
                 calls
@@ -362,9 +371,80 @@ mod lifecycle {
     }
 
     #[test]
+    fn a_live_node_gets_another_listing_before_the_first_detach() {
+        let mut listings = [
+            listing(&[]),
+            listing(&[(OWN_IMAGE, OWN_NODE)]),
+            listing(&[]),
+        ]
+        .into_iter();
+        let mut node_states = [true, false].into_iter();
+        let (outcome, calls) = teardown_with_node(
+            |_| Ok(listings.next().expect("unexpected listing read")),
+            || Ok(node_states.next().expect("unexpected node check")),
+            &[true],
+        );
+        assert_eq!(calls, ["info", "info", "detach", "info"]);
+        assert!(matches!(outcome, Ok(Teardown::Detached)));
+    }
+
+    #[test]
+    fn an_unlisted_live_node_cannot_be_declared_detached() {
+        let (outcome, calls) = teardown_with_node(|_| Ok(listing(&[])), || Ok(true), &[]);
+        assert!(
+            outcome.is_err(),
+            "cleanup would discard the ownership record"
+        );
+        assert!(calls.len() > 1, "the listing was never rechecked");
+        assert!(calls.iter().all(|call| *call == "info"));
+    }
+
+    #[test]
+    fn a_busy_detach_rechecks_an_unlisted_live_node_before_retrying() {
+        let mut listings = [
+            listing(&[(OWN_IMAGE, OWN_NODE)]),
+            listing(&[]),
+            listing(&[(OWN_IMAGE, OWN_NODE)]),
+            listing(&[]),
+        ]
+        .into_iter();
+        let mut node_states = [true, false].into_iter();
+        let (outcome, calls) = teardown_with_node(
+            |_| Ok(listings.next().expect("unexpected listing read")),
+            || Ok(node_states.next().expect("unexpected node check")),
+            &[false, true],
+        );
+        assert_eq!(
+            calls,
+            ["info", "detach", "info", "info", "detach -force", "info"]
+        );
+        assert!(matches!(outcome, Ok(Teardown::Detached)));
+    }
+
+    #[test]
+    fn a_successful_detach_still_needs_evidence_the_live_node_was_released() {
+        let (outcome, calls) = teardown_with_node(
+            |detaches| {
+                Ok(if detaches == 0 {
+                    listing(&[(OWN_IMAGE, OWN_NODE)])
+                } else {
+                    listing(&[])
+                })
+            },
+            || Ok(true),
+            &[true],
+        );
+        assert!(
+            outcome.is_err(),
+            "cleanup would discard the ownership record"
+        );
+        assert_eq!(calls.iter().filter(|call| **call != "info").count(), 1);
+    }
+
+    #[test]
     fn a_refused_detach_stops_when_the_image_leaves_the_listing() {
         // After the refusal, another image holds the recorded node.
-        let (outcome, calls) = teardown_against(
+        let (outcome, calls) = teardown_with_node(
             |detaches| {
                 let image = if detaches == 0 {
                     OWN_IMAGE
@@ -373,6 +453,7 @@ mod lifecycle {
                 };
                 Ok(listing(&[(image, OWN_NODE)]))
             },
+            || Ok(true),
             &[],
         );
         assert_eq!(calls, ["info", "detach", "info"]);
