@@ -29,6 +29,7 @@ mod file_device_edge_cases;
 mod image_create;
 mod image_detach;
 mod layers;
+mod layers_devices;
 mod listing_pages;
 mod module_loading_jobs_hosted;
 mod outofbounds_constructors;

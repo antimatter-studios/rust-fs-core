@@ -38,7 +38,8 @@ driver and disk-image reader plugs into.
   rebuild the tree, report damage, read by extent, materialize a plan) and
   `FileAPI` (browse, read and copy on a healthy volume), with serializable
   evidence types and a `conformance` module each driver runs against its own
-  images. [docs/three-layers.md](docs/three-layers.md) is the contract and
+  images. A volume on several devices reads them as one `JoinedSource`, with a
+  `DeviceMap` saying which device holds each byte. [docs/three-layers.md](docs/three-layers.md) is the contract and
   the rule for pinning this crate.
 - `cli` — behind the `cli` cargo feature: the command-line plumbing every
   tool in the family shares. One multi-call binary dispatching on `argv[0]`,
@@ -177,7 +178,8 @@ src/
   stream.rs           BlockReadStreamer (std::io::Read + Seek over a BlockRead)
   ffi.rs              the C ABI — FsCoreDevice, FsCoreCallbackCfg
   layers.rs           the three driver API layers (feature `layers`), and in layers/:
-                      volume, primitive, file, salvage (+ plan), conformance (+ salvage)
+                      volume, primitive, file, devices, salvage (+ plan),
+                      conformance (+ salvage)
   cli.rs              the tools' shared plumbing (feature `cli`), and in cli/:
                       dispatch, version, doctor, output, docs, family, transfer
   test_support.rs     driver test helpers (feature `test-support`)

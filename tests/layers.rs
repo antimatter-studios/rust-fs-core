@@ -152,6 +152,7 @@ fn each_defect_fails_its_check() {
         (Bug::DuplicateEntry, "file.directories-list"),
         (Bug::EncodedUndecoded, "primitive.walks"),
         (Bug::LossyBytes, "file.directories-list"),
+        (Bug::DevicesStopShort, "primitive.devices-cover-source"),
     ];
     for (bug, check) in cases {
         let volume = open().with_bug(bug);
