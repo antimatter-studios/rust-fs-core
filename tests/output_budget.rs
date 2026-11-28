@@ -637,7 +637,7 @@ fn local_tasks_and_automation_use_budgeted_tiers_and_keep_the_logs() {
     let release = std::fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
 
     for expected in [
-        "scripts/tier.sh \"test (debug)\" debug 1200 80000 -- cargo test --locked --all-targets",
+        "scripts/tier.sh \"test (debug)\" debug 700 35000 -- cargo test --locked --all-targets",
         "scripts/tier.sh \"test (release)\" release 1000 60000 -- cargo test --locked --release --all-targets",
         "scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov",
     ] {
@@ -648,6 +648,38 @@ fn local_tasks_and_automation_use_budgeted_tiers_and_keep_the_logs() {
     }
     assert!(ci.matches("actions/upload-artifact@v4").count() >= 2);
     assert!(release.contains("actions/upload-artifact@v4"));
+}
+
+#[test]
+fn every_debug_tier_is_budgeted_at_what_the_quiet_tier_prints() {
+    // The quiet debug tier prints 353 lines / 13,971 bytes, and a budget of
+    // 1200 / 80,000 let it gain several hundred lines unnoticed. The owner
+    // approved 700 / 35,000 on 2026-11-28 (#520).
+    let expected = "scripts/tier.sh \"test (debug)\" debug 700 35000 -- ";
+    let mut wrong = Vec::new();
+    for name in [
+        "chores.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+    ] {
+        let text = std::fs::read_to_string(repo().join(name)).unwrap();
+        let runs: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter(|line| line.contains("scripts/tier.sh \"test (debug)\" debug "))
+            .collect();
+        assert!(!runs.is_empty(), "{name} runs no debug tier");
+        for run in runs {
+            if !run.contains(expected) {
+                wrong.push(format!("{name}: {}", run.trim()));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "these debug tiers are not budgeted as `{expected}`:\n{}",
+        wrong.join("\n")
+    );
 }
 
 #[test]
