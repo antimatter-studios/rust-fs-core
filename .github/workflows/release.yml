@@ -65,11 +65,14 @@ jobs:
       # tests/ci_profile.rs holds. The debug tier runs libtest with --quiet,
       # a dot per test instead of a line: listing every test it printed 1187
       # lines / 71,046 bytes (run 45857521244, test / ubuntu-latest), too
-      # close to the 1200-line budget (#518).
+      # close to the 1200-line budget of that time (#518). The debug budget is
+      # 700 / 35,000 (#520): passing quiet jobs printed at most 353 lines /
+      # 13,971 bytes with a warm cache (ci.yml run 46199581974, macos-latest);
+      # a cold run is estimated at no more than about 490 / 25,000.
       - name: test (debug, quiet and budgeted)
         shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
       # A RELEASE-PROFILE RUN, DECIDED IN #111. The profile published is

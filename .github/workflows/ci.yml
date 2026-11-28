@@ -160,7 +160,8 @@ jobs:
         shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/core.sh test-floor --targets .github/transfer-test-floors.txt debug
           if [ "$RUNNER_OS" = Linux ]; then
@@ -265,7 +266,8 @@ jobs:
         shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/core.sh test-floor --targets .github/transfer-test-floors.txt debug
           if [ "$RUNNER_OS" = Linux ]; then
@@ -355,7 +357,8 @@ jobs:
         shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/core.sh test-floor --targets .github/transfer-test-floors.txt debug
           if [ "$RUNNER_OS" = Linux ]; then
