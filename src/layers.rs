@@ -34,7 +34,9 @@ pub mod volume;
 
 pub use devices::{Device, DeviceExtent, DeviceMap, DeviceSpan, JoinedSource};
 pub use file::{DirCursor, DirEntry, DirPage, FileAPI, Metadata, NodeKind, Timestamp};
-pub use primitive::{PrimitiveAPI, Salvage, Structure, StructureRole};
+pub use primitive::{
+    AlternateCopy, AlternateCopySource, PrimitiveAPI, Salvage, Structure, StructureRole,
+};
 pub use salvage::{
     Candidate, CandidateKind, CandidateState, Capabilities, ClusterLayout, Damage, DamageKind,
     DamageReport, Encoding, Extent, ExtentWalk, ExtentWalkWithRanges, Feature, Integrity,
