@@ -501,6 +501,13 @@ runs it against the calling repository:
   is the contract and the adoption steps;
   `tests/scripts/test-features-check.sh` and
   `tests/scripts/test-features-gather.sh` drive them.
+- `scripts/release-version.sh`, `scripts/release-tag.sh`,
+  `scripts/release-set-version.sh`, `scripts/release-notes.sh` and
+  `scripts/changelog-publish.sh`, run in place, are for a repository that
+  releases every merge and takes its version from tags (#452).
+  `docs/release-by-tag.md` is the contract and the adoption steps; no
+  repository has adopted it yet.
+  `tests/scripts/test-release-by-tag.sh` drives them.
 - `scripts/core.sh family-check` fails the caller if it commits a copy of
   any of these, if its `scripts/core.sh` differs from this repository's or
   is not executable (in the mode git records, where git tracks it), or if
