@@ -144,48 +144,88 @@ pub fn listing_evidence(device: &str, listing: &str) -> String {
     format!("recorded node {device}: {node}\n{listing}")
 }
 
-/// Whether `info`, an `hdiutil info` text, lists `image`. An image listed on a
-/// node other than `device` is an error.
-fn listed_in(info: &str, image: &Path, device: &str) -> io::Result<bool> {
+enum Listing {
+    Owned,
+    Reused,
+    Unlisted,
+}
+
+/// Classifies the recorded node. An owned image listed on a different node
+/// is an error.
+fn listed_in(info: &str, image: &Path, device: &str) -> io::Result<Listing> {
+    let mut result = Listing::Unlisted;
     for section in info.split("================================================") {
-        let ours = section.lines().any(|line| {
-            line.strip_prefix("image-path")
-                .and_then(|field| field.split_once(": "))
-                .is_some_and(|(_, path)| Path::new(path.trim()) == image)
-        });
-        if !ours {
+        let Some(path) = section.lines().find_map(|line| {
+            let (_, path) = line.strip_prefix("image-path")?.split_once(": ")?;
+            Some(Path::new(path.trim()))
+        }) else {
             continue;
-        }
-        let listed = section
+        };
+        let mut nodes = section
             .lines()
             .filter_map(|line| line.split_whitespace().next())
-            .find(|word| word.starts_with("/dev/disk"));
-        if listed != Some(device) {
-            return Err(invalid(
-                "owned image no longer names its recorded attach node",
-            ));
+            .filter(|word| word.starts_with("/dev/disk"));
+        if path == image {
+            if nodes.next() != Some(device) {
+                return Err(invalid(
+                    "owned image no longer names its recorded attach node",
+                ));
+            }
+            return Ok(Listing::Owned);
         }
-        return Ok(true);
+        if nodes.any(|node| node == device) {
+            result = Listing::Reused;
+        }
     }
-    Ok(false)
+    Ok(result)
+}
+
+/// Returns the listing that confirms the image is gone, or `None` if it
+/// still owns the recorded node.
+fn confirmed_absence(
+    image: &Path,
+    device: &str,
+    info: &mut impl FnMut() -> io::Result<String>,
+    node_present: &mut impl FnMut() -> io::Result<bool>,
+) -> io::Result<Option<String>> {
+    let mut retries = 5;
+    loop {
+        let listing = info()?;
+        match listed_in(&listing, image, device)? {
+            Listing::Owned => return Ok(None),
+            Listing::Reused => return Ok(Some(listing)),
+            Listing::Unlisted if !node_present()? => return Ok(Some(listing)),
+            Listing::Unlisted => {}
+        }
+        // A live node can briefly be missing from `hdiutil info`. Require a
+        // fresh match before detaching it. If we still cannot account for it
+        // after five retries, keep the fixture and its ownership record.
+        if retries == 0 {
+            return Err(invalid(format!(
+                "owned image {} is unlisted while {device} is still present; preserving fixture\n{listing}",
+                image.display()
+            )));
+        }
+        retries -= 1;
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Detaches `device` when `info` lists `image` on it, retrying while `detach`
 /// is refused as busy. `info` gives the current `hdiutil info` text, and
 /// `detach` runs one detach of `device`, forced when its argument is true.
 ///
-/// `info` is read again before every retry. The node may have been released and
-/// given to another image since the last read, so a retry runs only while the
-/// new text still lists `image` on `device`.
+/// `info` is read again before every retry. A listing that omits the image
+/// must be corroborated by an absent node or a listing that identifies its
+/// new owner before the caller can discard the fixture.
 pub fn detach_while_owned(
     image: &Path,
     device: &str,
     mut info: impl FnMut() -> io::Result<String>,
-    _node_present: impl FnMut() -> io::Result<bool>,
+    mut node_present: impl FnMut() -> io::Result<bool>,
     mut detach: impl FnMut(bool) -> io::Result<Output>,
 ) -> io::Result<Teardown> {
-    let listing = info()?;
-    if !listed_in(&listing, image, device)? {
+    if let Some(listing) = confirmed_absence(image, device, &mut info, &mut node_present)? {
         return Ok(Teardown::NotListed(listing));
     }
     for attempt in 0..=5 {
@@ -201,12 +241,11 @@ pub fn detach_while_owned(
             return Err(invalid(format!("owned hdiutil detach failed: {output:?}")));
         }
         std::thread::sleep(Duration::from_millis(200 * (attempt + 1)));
-        let listing = info()?;
-        if !listed_in(&listing, image, device)? {
+        if let Some(listing) = confirmed_absence(image, device, &mut info, &mut node_present)? {
             return Ok(Teardown::Released(listing));
         }
     }
-    if listed_in(&info()?, image, device)? {
+    if confirmed_absence(image, device, &mut info, &mut node_present)?.is_none() {
         return Err(invalid(
             "owned image remains attached after detach succeeded",
         ));
@@ -216,10 +255,10 @@ pub fn detach_while_owned(
 
 pub enum Teardown {
     Detached,
-    /// No detach ran, because this `hdiutil info` text did not list the image.
+    /// No detach ran, because the image was confirmed gone.
     NotListed(String),
-    /// A detach was refused as busy, and no other ran, because this later
-    /// `hdiutil info` text did not list the image.
+    /// A detach was refused as busy, and no other ran, because the image was
+    /// confirmed gone.
     Released(String),
 }
 
