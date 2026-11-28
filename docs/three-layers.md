@@ -80,11 +80,20 @@ they reach is a `BlockRead`, which has no write method.
 | `hypotheses()` | Plausible hypotheses the driver infers from the surviving bytes, most likely first. Empty by default. |
 | `adapter_with(hypothesis)` / `salvage_with(hypothesis)` | The adapter built from a caller's hypothesis instead of the superblock, for a source whose superblock is gone. Results are evidence under that hypothesis. Defaults to `Unsupported(GeometryHypotheses)`. |
 | `structures()` | Every structure at a known location -- boot sectors, superblocks and their backups, allocation maps, record tables, directory roots, journals -- each with role, location, copy number and integrity. Damaged ones are listed, never left out. |
+| `alternate_copies(structure)` | Readable journal, log or mirror copies of a structure. Each has a source extent and provenance, with a sequence or recorded time when available. Empty by default. |
 | `salvage()` | The adapter bound to the source: a `Salvage` whose methods are the salvage verbs without the source argument. |
 
 The format's own primitives -- FAT entries and chains, MFT records and
 attribute streams, inodes, B-tree nodes -- stay in the driver, as inherent
 methods or a driver trait that extends `PrimitiveAPI`.
+
+Call `alternate_copies` with an entry from `structures()` or a structure
+identified by the driver, such as a directory block. The returned extent
+names the copy's bytes as stored, so it can be passed directly to
+`salvage().read_extent`. A copy can differ from the original. The format
+defines the meaning of its sequence numbers and the order of the results.
+`check_primitive` queries every structure from `structures()` and checks
+that each returned copy reads byte for byte through `read_extent`.
 
 `SalvageAdapter` is the salvage-verb trait first written in rust-fs-exfat,
 moved here and extended where ext4 and EROFS did not fit:
@@ -246,7 +255,7 @@ each candidate.
 | Candidate | Where it lives | What the comparison found |
 |---|---|---|
 | Damage report | Shared: `Damage` and `DamageReport`, from `SalvageAdapter::report_damage` | Both drivers report the kind, severity, byte range, structure and detail through these types. |
-| The copy a damaged structure came from (primary, backup, mirror, journal) | Driver | `Damage` has no field for it. Both drivers name the copy in the `structure` text, each in its format's terms (`main boot region`, `backup boot sector`, `$MFT`). `SuperblockCopy::copy` numbers boot and superblock copies. A shared listing of alternate copies is #457. |
+| The copy a damaged structure came from (primary, backup, mirror, journal) | Shared listing via `PrimitiveAPI::alternate_copies` | In damage reports, both drivers name the copy in the `structure` text, each in its format's terms (`main boot region`, `backup boot sector`, `$MFT`). `SuperblockCopy::copy` numbers boot and superblock copies. Driver adoption of the shared listing is tracked in #457. |
 | Coverage map: ranges explained, unknown, claimed twice or unreadable | Driver | Neither driver accounts for the whole device. exFAT lists cross-linked clusters as a salvage extension. NTFS rebuilds claimed cluster ranges from its records, merged, and its checker reports cross-links. |
 | Signature scan fed each driver's magic numbers and validators | Driver | Neither driver takes magic numbers or validators from a caller. Each `find_candidates` looks where its format puts records: NTFS in the records `$MFT` maps, exFAT for entry sets. |
 | Materialization plans and the positioned reader, with per-byte provenance and a stable hash | Shared: `layers::salvage::plan` (`Plan`, `Plan::digest`, `PlanReader`) and `MaterializeReport` | Both drivers use the trait's own `materialize` and give it their `cluster_layout`. |
@@ -269,8 +278,6 @@ The image formats have no salvage adapter yet (#526).
 - `Geometry::sector_size` means little for an image format (EROFS,
   SquashFS); such a driver reports 512, or its read granularity, with the
   allocation unit equal to its block size.
-- Alternate copies of a structure (journal and log copies, a FAT mirror) have
-  no shared listing yet (#457).
 
 ## How the formats map
 

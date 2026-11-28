@@ -8,6 +8,7 @@
 //! ([`SalvageAdapter`]), which every format answers in the same terms.
 
 use super::devices::DeviceMap;
+use super::file::Timestamp;
 use super::salvage::{
     Candidate, Capabilities, Damage, DamageReport, Extent, ExtentWalk, ExtentWalkWithRanges,
     Integrity, MaterializeReport, Plan, PlanCheck, PlanReader, SalvageAdapter, SalvageError,
@@ -61,6 +62,32 @@ pub struct Structure {
     pub integrity: Integrity,
 }
 
+/// Where an alternate copy came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum AlternateCopySource {
+    /// A journal transaction.
+    Journal,
+    /// A log record.
+    Log,
+    /// A mirror or backup.
+    Mirror,
+}
+
+/// A readable on-disk copy of a structure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlternateCopy {
+    /// The copy's nonempty byte range on the volume's source.
+    pub location: Extent,
+    pub source: AlternateCopySource,
+    /// The format's transaction or record sequence, where available.
+    pub sequence: Option<u64>,
+    /// When the copy was recorded, where available.
+    pub recorded_at: Option<Timestamp>,
+}
+
 /// The middle layer: on-disk structures and the salvage verbs, read-only.
 ///
 /// An implementation holds its source as the [`VolumeAPI`] beneath it does;
@@ -99,6 +126,18 @@ pub trait PrimitiveAPI: VolumeAPI {
     /// copies, whether or not it validates. Damaged ones are listed with
     /// their integrity failed, never left out.
     fn structures(&self) -> Result<Vec<Structure>, SalvageError>;
+
+    /// Alternate copies of the given structure. Callers can pass an entry
+    /// from [`Self::structures`] or a structure identified by the driver.
+    ///
+    /// Each location can be read as stored through [`Salvage::read_extent`]
+    /// on this volume. Copies may differ from the original and may be older.
+    /// Sequence numbers and ordering follow the format's own rules.
+    /// Returns an empty list by default and for structures with no known
+    /// readable copies.
+    fn alternate_copies(&self, _structure: &Structure) -> Result<Vec<AlternateCopy>, SalvageError> {
+        Ok(Vec::new())
+    }
 
     /// Plausible geometry hypotheses for this source, most likely first:
     /// what the driver can infer from the bytes that survive, such as the

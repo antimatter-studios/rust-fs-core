@@ -16,12 +16,13 @@
 #![allow(dead_code)]
 
 use fs_core::layers::{
-    check_bounds, ApiError, Candidate, CandidateKind, CandidateState, Capabilities, ClusterLayout,
-    Damage, DamageKind, DamageReport, DeviceMap, DirCursor, DirEntry, DirPage, Encoding, Extent,
-    ExtentWalk, Feature, FileAPI, Geometry, Integrity, Metadata, NodeKind, OpenVolume, Parent,
-    ParentClaim, PrimitiveAPI, Probe, Recognition, SalvageAdapter, SalvageError, ScanReport,
-    Severity, Sink, Structure, StructureRole, SuperblockCopy, Tree, TreeNode, VolumeAPI,
-    VolumeHealth, VolumeSupport, WalkEnd, WalkExtent,
+    check_bounds, AlternateCopy, AlternateCopySource, ApiError, Candidate, CandidateKind,
+    CandidateState, Capabilities, ClusterLayout, Damage, DamageKind, DamageReport, DeviceMap,
+    DirCursor, DirEntry, DirPage, Encoding, Extent, ExtentWalk, Feature, FileAPI, Geometry,
+    Integrity, Metadata, NodeKind, OpenVolume, Parent, ParentClaim, PrimitiveAPI, Probe,
+    Recognition, SalvageAdapter, SalvageError, ScanReport, Severity, Sink, Structure,
+    StructureRole, SuperblockCopy, Tree, TreeNode, VolumeAPI, VolumeHealth, VolumeSupport, WalkEnd,
+    WalkExtent,
 };
 use fs_core::BlockRead;
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,8 @@ pub enum Bug {
     OneIdentity,
     /// The device map stops a block short of the source.
     DevicesStopShort,
+    /// The adapter returns a short read for the mirror.
+    ShortMirrorRead,
 }
 
 // ---------------------------------------------------------------- image ---
@@ -1055,7 +1058,10 @@ impl SalvageAdapter for ToyAdapter {
         if offset > extent.length {
             return Err(SalvageError::Bounds);
         }
-        let count = (extent.length - offset).min(output.len() as u64) as usize;
+        let mut count = (extent.length - offset).min(output.len() as u64) as usize;
+        if extent == Extent::new(BLOCK, BLOCK) && self.bugs.contains(&Bug::ShortMirrorRead) {
+            count = count.saturating_sub(1);
+        }
         source
             .read_at(extent.offset + offset, &mut output[..count])
             .map_err(SalvageError::Device)?;
@@ -1105,6 +1111,24 @@ impl PrimitiveAPI for ToyVolume {
     type Adapter = ToyAdapter;
     /// The block count, the one thing the toy's geometry needs.
     type Hypothesis = u64;
+
+    fn alternate_copies(&self, structure: &Structure) -> Result<Vec<AlternateCopy>, SalvageError> {
+        if structure.role != StructureRole::Superblock
+            || structure.location != Extent::new(0, BLOCK)
+        {
+            return Ok(Vec::new());
+        }
+        let backup = read_superblock(&self.source, 1).map_err(SalvageError::Device)?;
+        if !backup.is_some_and(|sb| sb.checksum_ok) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![AlternateCopy {
+            location: Extent::new(BLOCK, BLOCK),
+            source: AlternateCopySource::Mirror,
+            sequence: None,
+            recorded_at: None,
+        }])
+    }
 
     fn devices(&self) -> DeviceMap {
         let size = self.source.size_bytes();
