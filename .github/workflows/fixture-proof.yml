@@ -1,0 +1,16 @@
+name: XFS fixture proof
+
+on: [pull_request, merge_group]
+
+permissions:
+  contents: read
+
+jobs:
+  xfs-fixture-proof:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XFS tools
+        run: sudo apt-get update && sudo apt-get install -y xfsprogs
+      - name: Compare eager and on-demand fixture builds
+        run: bash tests/fixtures/xfs/compare.sh
