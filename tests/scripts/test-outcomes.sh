@@ -178,6 +178,25 @@ else
     ok "tier-outcomes.sh fails when a tier has no log"
 fi
 
+# Cargo stderr headers may arrive before the preceding stdout block ends.
+cat > "$work/interleaved.log" <<'LOG'
+     Running tests/first.rs (target/debug/deps/first-abc)
+running 2 tests
+test first ... ok
+     Running tests/second.rs (target/debug/deps/second-abc)
+test second ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored;
+running 1 test
+test third ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored;
+LOG
+want_interleaved=$(printf '%s\n' $'tests/first.rs::first\tok' $'tests/first.rs::second\tok' $'tests/second.rs::third\tok')
+if got=$(python3 -I "$TOOL" list "$work/interleaved.log") && [ "$got" = "$want_interleaved" ]; then
+    ok "interleaved cargo headers retain stdout block order"
+else
+    fail "interleaved cargo headers retain stdout block order"
+fi
+
 # From CI run 47323201897, tier-logs-test-ubuntu-latest/debug.log.
 # Keep both main.rs passes and the next Cargo target to check attribution.
 cat > "$work/split-main.log" <<'LOG'
@@ -230,10 +249,35 @@ fi
 
 sed '/^Starting the .* ZFS guest for:$/d' "$work/split-main.log" > "$work/unmarked-main.log"
 if python3 -I "$TOOL" list "$work/unmarked-main.log" >/dev/null 2>"$work/unmarked-main.err" ||
-   ! grep -q 'multiple test blocks for tests/main.rs' "$work/unmarked-main.err"; then
+   ! grep -q '2 targets but 3 test blocks' "$work/unmarked-main.err"; then
     fail "an extra block without a ZFS guest marker is refused"
 else
     ok "an extra block without a ZFS guest marker is refused"
+fi
+
+cat > "$work/nocapture.log" <<'LOG'
+     Running tests/noisy.rs (target/debug/deps/noisy-abc)
+running 3 tests
+output test passing ... output from test
+ok
+test broken ... output interleaved
+FAILED
+test skipped ... ignored
+failures:
+    broken
+test result: FAILED. 1 passed; 1 failed; 1 ignored;
+LOG
+want_noisy=$(printf '%s\n' $'tests/noisy.rs::broken\tFAILED' $'tests/noisy.rs::passing\tok' $'tests/noisy.rs::skipped\tignored')
+if got=$(python3 -I "$TOOL" list "$work/nocapture.log") && [ "$got" = "$want_noisy" ]; then
+    ok "nocapture output uses names and the failure list"
+else
+    fail "nocapture output uses names and the failure list"
+fi
+sed 's/1 passed; 1 failed; 1 ignored/2 passed; 0 failed; 1 ignored/' "$work/nocapture.log" > "$work/noisy-bad-count.log"
+if python3 -I "$TOOL" list "$work/noisy-bad-count.log" >/dev/null 2>&1; then
+    fail "nocapture result counts must match named outcomes"
+else
+    ok "nocapture result counts must match named outcomes"
 fi
 
 : > "$work/empty.log"

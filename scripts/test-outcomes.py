@@ -25,6 +25,13 @@ test it names as failed:
 
     tests/cache.rs                            8 passed; 0 failed; 0 ignored
 
+Cargo headers and libtest blocks are paired in order, even if stderr headers
+arrive inside the preceding stdout block. The ZFS guest marker introduces a
+second tests/main.rs block for the tests filtered out of the host run.
+For interleaved --nocapture output, names come from test lines and failures
+from the final failures list; the result counts must agree with the named
+outcomes.
+
 `list` fails, writing nothing, when the log does not account for itself: a
 target whose `running N tests` disagrees with the outcomes found under it
 (or, when quiet, with its `test result:` counts), a test that has two
@@ -41,83 +48,108 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RUNNING = re.compile(r"^\s+Running (.+?)(?: \([^()]*\))?$")
 DOCTESTS = re.compile(r"^\s+(Doc-tests \S+)$")
 ZFS_GUEST = re.compile(r"^Starting the \S+ RAM ZFS guest for:$")
-GUEST_TARGET = "tests/main.rs [ZFS guest]"
 COUNT = re.compile(r"^running (\d+) tests?$")
 OUTCOME = re.compile(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:, .*)?$")
 RESULT = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
 FAILURE = re.compile(r"^---- (.+) stdout ----$")
+NAME = re.compile(r"test (\S+(?: - .+?)?) \.\.\. (.*)$")
+FAILED_NAME = re.compile(r"^    (\S.*)$")
 
 
 def parse(path):
     outcomes = {}
-    target = None
-    expected = {}
-    seen = {}
-    results = {}
-    failed = {}
+    targets = []
+    blocks = []
     with open(path, encoding="utf-8", errors="replace") as log:
         for raw in log:
             line = ANSI.sub("", raw.rstrip("\r\n"))
             m = RUNNING.match(line) or DOCTESTS.match(line)
             if m:
                 target = m.group(1)
-                if target in expected:
+                if target in targets:
                     raise SystemExit(f"test-outcomes: {path}: target ran twice: {target}")
-                expected[target] = None
-                seen[target] = 0
-                failed[target] = []
+                targets.append(target)
                 continue
             if ZFS_GUEST.match(line):
-                if target != "tests/main.rs" or target not in results or GUEST_TARGET in expected:
+                # The guest runs the same test binary directly, outside Cargo.
+                if (len(targets) != len(blocks) or not targets
+                        or targets[-1] != "tests/main.rs" or blocks[-1]["result"] is None
+                        or targets.count("tests/main.rs") != 1):
                     raise SystemExit(f"test-outcomes: {path}: ZFS guest marker without a completed host pass")
-                target = GUEST_TARGET
-                expected[target] = None
-                seen[target] = 0
-                failed[target] = []
+                targets.append("tests/main.rs")
                 continue
             m = COUNT.match(line)
-            if m and target is not None:
-                if expected[target] is not None:
-                    raise SystemExit(f"test-outcomes: {path}: multiple test blocks for {target}")
-                expected[target] = int(m.group(1))
+            if m:
+                blocks.append({"expected": int(m.group(1)), "tests": [], "result": None,
+                               "failures": set(), "captured": set(), "in_failures": False})
+                continue
+            if not blocks:
+                if OUTCOME.match(line):
+                    raise SystemExit(f"test-outcomes: {path}: a test outcome before any test block: {line}")
+                continue
+            block = blocks[-1]
+            m = RESULT.match(line)
+            if m:
+                block["result"] = tuple(int(n) for n in m.groups())
+                block["in_failures"] = False
+                continue
+            m = FAILURE.match(line)
+            if m:
+                block["captured"].add(m.group(1))
+            if line == "failures:":
+                block["in_failures"] = True
+                block["failures"] = set()
+                continue
+            if block["in_failures"]:
+                m = FAILED_NAME.match(line)
+                if m:
+                    block["failures"].add(m.group(1))
+                continue
+            if block["result"] is not None:
                 continue
             m = OUTCOME.match(line)
             if m:
-                if target is None:
-                    raise SystemExit(f"test-outcomes: {path}: a test outcome before any target: {line}")
-                source = "tests/main.rs" if target == GUEST_TARGET else target
-                name = f"{source}::{m.group(1)}"
+                block["tests"].append((m.group(1), m.group(2), True))
+                continue
+            m = NAME.search(line)
+            if m:
+                block["tests"].append((m.group(1), "ignored" if m.group(2).startswith("ignored") else "ok", False))
+    if len(targets) != len(blocks):
+        raise SystemExit(f"test-outcomes: {path}: {len(targets)} targets but {len(blocks)} test blocks")
+    for target, block in zip(targets, blocks):
+        want = block["expected"]
+        tests = block["tests"]
+        result = block["result"]
+        if len(tests) == want:
+            noisy = any(not complete for _, _, complete in tests)
+            bare = {name.split(" - should panic")[0] for name, _, _ in tests}
+            if noisy and (result is None or block["failures"] - bare):
+                raise SystemExit(f"test-outcomes: {path}: {target} has missing result or unknown failures")
+            counts = [0, 0, 0]
+            for test, outcome, _ in tests:
+                if noisy and test.split(" - should panic")[0] in block["failures"]:
+                    outcome = "FAILED"
+                name = f"{target}::{test}"
                 if name in outcomes:
                     raise SystemExit(f"test-outcomes: {path}: two outcomes for {name}")
-                outcomes[name] = m.group(2)
-                seen[target] += 1
-                continue
-            m = RESULT.match(line)
-            if m and target is not None and target not in results:
-                results[target] = tuple(int(n) for n in m.groups())
-                continue
-            m = FAILURE.match(line)
-            if m and target is not None and m.group(1) not in failed[target]:
-                failed[target].append(m.group(1))
-    for target, want in expected.items():
-        if want is None:
-            raise SystemExit(f"test-outcomes: {path}: {target} has no `running N tests` line")
-        if seen[target] == want:
+                outcomes[name] = outcome
+                counts[{"ok": 0, "FAILED": 1, "ignored": 2}[outcome]] += 1
+            if noisy and tuple(counts) != result:
+                raise SystemExit(f"test-outcomes: {path}: {target} result counts disagree with named outcomes")
             continue
-        if target == GUEST_TARGET:
-            raise SystemExit(f"test-outcomes: {path}: expected {want} named ZFS guest outcomes")
-        if seen[target] != 0 or target not in results:
+        if tests or result is None:
             raise SystemExit(
-                f"test-outcomes: {path}: {target} ran {want} tests but {seen[target]} outcomes were found")
-        passed, nfailed, ignored = results[target]
-        if passed + nfailed + ignored != want or len(failed[target]) != nfailed:
+                f"test-outcomes: {path}: {target} ran {want} tests but {len(tests)} outcomes were found")
+        passed, nfailed, ignored = result
+        failed = block["captured"]
+        if passed + nfailed + ignored != want or len(failed) != nfailed:
             raise SystemExit(
                 f"test-outcomes: {path}: {target} ran {want} tests but its result counts "
-                f"{passed} passed, {nfailed} failed ({len(failed[target])} named), {ignored} ignored")
+                f"{passed} passed, {nfailed} failed ({len(failed)} named), {ignored} ignored")
         if target in outcomes:
             raise SystemExit(f"test-outcomes: {path}: two outcomes for {target}")
         outcomes[target] = f"{passed} passed; {nfailed} failed; {ignored} ignored"
-        for test in failed[target]:
+        for test in failed:
             name = f"{target}::{test}"
             if name in outcomes:
                 raise SystemExit(f"test-outcomes: {path}: two outcomes for {name}")
