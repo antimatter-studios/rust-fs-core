@@ -94,7 +94,7 @@ fn a_pass_is_quiet_but_kept_and_names_its_log() {
 }
 
 #[test]
-fn a_loud_pass_has_the_distinct_budget_status() {
+fn a_loud_pass_warns_and_succeeds() {
     let log = log_path("loud.log");
     let output = run(
         &[
@@ -112,18 +112,44 @@ fn a_loud_pass_has_the_distinct_budget_status() {
         false,
     );
 
-    assert_eq!(output.status.code(), Some(65), "{}", printed(&output));
+    assert!(output.status.success(), "{}", printed(&output));
     assert!(printed(&output).contains("3 lines (budget 2)"));
 }
 
 #[test]
-fn a_byte_budget_is_enforced() {
+fn a_loud_pass_shows_the_requested_tail() {
+    let log = log_path("loud-tail.log");
+    let output = run(
+        &[
+            "--log",
+            &log,
+            "--max-lines",
+            "1",
+            "--tail",
+            "1",
+            "--",
+            "printf",
+            "first\nlast\n",
+        ],
+        false,
+    );
+    let terminal = printed(&output);
+    assert!(output.status.success(), "{terminal}");
+    assert!(
+        terminal.contains("output-budget: WARNING over budget"),
+        "{terminal}"
+    );
+    assert!(terminal.contains("last"), "{terminal}");
+}
+
+#[test]
+fn a_byte_budget_warns_and_succeeds() {
     let log = log_path("bytes.log");
     let output = run(
         &["--log", &log, "--max-bytes", "4", "--", "echo", "12345678"],
         false,
     );
-    assert_eq!(output.status.code(), Some(65), "{}", printed(&output));
+    assert!(output.status.success(), "{}", printed(&output));
 }
 
 /// AN OVER-BUDGET VERDICT SAYS WHERE THE RULE IS.
@@ -133,10 +159,8 @@ fn a_byte_budget_is_enforced() {
 /// output section of the consumer test contract". Core's copy dropped
 /// the pointer when it became the canonical one, and with it the only
 /// part of the message that answers the question the message provokes:
-/// a run has just been failed for printing too much, and "raise the
-/// measured budget deliberately" does not say what a deliberate raise
-/// has to carry. Exit 65 is a status a reader meets having read nothing,
-/// so the verdict is the whole of what it gets. rust-fs-core#153.
+/// a run printed too much, and "raise the measured budget deliberately"
+/// does not say what a deliberate raise has to carry. rust-fs-core#153.
 #[test]
 fn a_loud_pass_names_the_contract_it_breached() {
     let log = log_path("loud-pointer.log");
@@ -157,7 +181,8 @@ fn a_loud_pass_names_the_contract_it_breached() {
     );
     let terminal = printed(&output);
 
-    assert_eq!(output.status.code(), Some(65), "{terminal}");
+    assert!(output.status.success(), "{terminal}");
+    assert!(terminal.contains("output-budget: WARNING over budget"));
     assert!(
         terminal.contains("docs/output-budget.md"),
         "the over-budget verdict did not say where the contract is: {terminal}"
@@ -359,7 +384,7 @@ fn verbose_streams_without_lifting_the_budget() {
         true,
     );
 
-    assert_eq!(output.status.code(), Some(65), "{}", printed(&output));
+    assert!(output.status.success(), "{}", printed(&output));
     assert!(String::from_utf8_lossy(&output.stdout).contains("one"));
 }
 

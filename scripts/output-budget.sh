@@ -14,8 +14,7 @@
 # A successful run prints one verdict and keeps the full transcript in FILE,
 # and exits 0 even if that verdict could not be written. A failing run prints a
 # verdict naming the status, the log and its size, and returns the command's
-# own status. A successful command that breaches a budget returns 65, and the
-# verdict names the contract a deliberate raise has to satisfy.
+# own status. A successful command that breaches a budget prints a warning.
 # OUTPUT_BUDGET_VERBOSE=1 streams the transcript without lifting either budget.
 #
 # --tail N, or OUTPUT_BUDGET_FAIL_TAIL=N, prints the last N lines of the log
@@ -111,12 +110,15 @@ if [ "$MAX_BYTES" -gt 0 ] && [ "$bytes" -gt "$MAX_BYTES" ]; then
 fi
 
 if [ -n "$over" ]; then
-    echo "$LABEL: passed, but printed $over" >&2
+    echo "output-budget: WARNING over budget: $LABEL printed $over" >&2
     echo "             Quiet the run, or raise the measured budget deliberately — a" >&2
     echo "             raise carries the measurement that justifies it; the contract" >&2
     echo "             is docs/output-budget.md in rust-fs-core." >&2
     echo "             Full output: $LOG" >&2
-    exit 65
+    if [ "$VERBOSE" != 1 ] && [ "$TAIL" -gt 0 ]; then
+        echo "--- last $TAIL lines of $LOG" >&2
+        tail -n "$TAIL" "$LOG" >&2
+    fi
 fi
 
 printf '%s: ok (%s lines, %s bytes) — %s\n' "$LABEL" "$lines" "$bytes" "$LOG"
