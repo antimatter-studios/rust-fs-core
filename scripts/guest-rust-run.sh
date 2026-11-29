@@ -19,14 +19,15 @@
 #      ../SIBLING, and the guest is given the repository, not the directory
 #      that holds it. Each sibling `scripts/core.sh stage-siblings` put at
 #      SHARE/siblings/SIBLING on the host is linked at ../SIBLING, beside
-#      the caller -- in the harness's guest, /repo's parent is /. A link
-#      left pointing elsewhere is pointed back; a real directory in its
-#      place is refused, not replaced.
+#      the caller. In a shared guest, run from the harness's private tree
+#      at FLTH_RUN_ROOT/tree so the links live in the run's own directory.
+#      A stale link is corrected and a real directory is left alone.
 #   3. THE TOOLCHAIN AND THE BUILD ARE ON THE GUEST'S OWN DISK, which
 #      outlives `vm:down`, so a second run is incremental:
 #      RUSTUP_HOME and CARGO_HOME under /var/lib/NAME-rust, CARGO_TARGET_DIR
-#      at /var/cache/NAME-target, cargo first on PATH. NAME keeps two
-#      drivers' builds apart. FS_CORE_GUEST_VAR moves /var, for tests.
+#      at /var/cache/NAME-target, cargo first on PATH. A shared guest
+#      appends the checkout's host-path hash to keep successive runs of
+#      different trees apart. FS_CORE_GUEST_VAR moves /var, for tests.
 #   4. THE PINNED TOOLCHAIN IS INSTALLED, through this repository's
 #      guest-rust-toolchain.sh, which recovers from an install that was
 #      interrupted (#190).
@@ -85,6 +86,18 @@ shift
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CALLER="${FS_CORE_CALLER:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+target_suffix=
+if [ -n "${FLTH_RUN_ROOT:-}" ]; then
+    # Shared guest-test bind mounts this copy at /repo. Use its actual path
+    # so ../SIBLING stays within the run root.
+    [ "$CALLER" -ef "$FLTH_RUN_ROOT/tree" ] ||
+        die "FLTH_RUN_ROOT/tree is not the caller's tree. Use the harness's 'guest-test' command."
+    run_id="$(basename "$FLTH_RUN_ROOT")"
+    [[ "$run_id" =~ ^([0-9a-f]{8})-[a-z0-9-]+$ ]] ||
+        die "FLTH_RUN_ROOT does not name a harness run: $FLTH_RUN_ROOT"
+    CALLER="$FLTH_RUN_ROOT/tree"
+    target_suffix="-${BASH_REMATCH[1]}"
+fi
 PARENT="$(dirname "$CALLER")"
 
 # 2. The siblings, every one checked before any is linked.
@@ -109,7 +122,7 @@ VAR="${FS_CORE_GUEST_VAR:-/var}"
 RUST_ROOT="$VAR/lib/$NAME-rust"
 export RUSTUP_HOME="$RUST_ROOT/rustup"
 export CARGO_HOME="$RUST_ROOT/cargo"
-export CARGO_TARGET_DIR="$VAR/cache/$NAME-target"
+export CARGO_TARGET_DIR="$VAR/cache/$NAME-target$target_suffix"
 export PATH="$CARGO_HOME/bin:$PATH"
 
 # 4. The pinned toolchain.
