@@ -122,9 +122,6 @@ path = "tests/transfer_bounded.rs"
 name = "fuzz_decoders"
 path = "tests/fuzz_decoders.rs"
 
-[profile.test]
-debug = "line-tables-only"
-
 [profile.release]
 lto = true
 codegen-units = 1
@@ -134,8 +131,13 @@ panic = "unwind"
 [profile.test-opt]
 inherits = "dev"
 opt-level = 3
-debug = "line-tables-only"
 
+# Both `test` and `test-opt` inherit debug info settings from `dev` (#534).
+# A different setting in `test` would rebuild dependencies after the test
+# jobs warm them with `cargo build --all-targets`. Panics still report the
+# file and line, and overflow checks and debug assertions stay enabled.
+# tests/output_budget.rs guards the setting.
 [profile.dev]
 opt-level = 1
 panic = "unwind"
+debug = false
