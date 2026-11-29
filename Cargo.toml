@@ -109,6 +109,17 @@ panic = "unwind"
 inherits = "dev"
 opt-level = 3
 
+# No debug info. `test` and `test-opt` inherit this profile, and the debug
+# and coverage tiers say ``Finished `test` profile [optimized + debuginfo]``
+# (run 45918514114): 57 test programs per job, each carrying the DWARF of the
+# crate and its dependencies, which nothing reads (#534). It is set here, not
+# on a `[profile.test]` of its own, because the test jobs run `cargo build
+# --all-targets` before `cargo test`, and a `test` profile that differs from
+# `dev` builds the dependencies twice. A panic still names its file and line:
+# those come from the panic's location, compiled into the program, not from
+# debug info. Overflow checks and debug assertions are separate settings, and
+# stay on. tests/output_budget.rs holds this.
 [profile.dev]
 opt-level = 1
 panic = "unwind"
+debug = false

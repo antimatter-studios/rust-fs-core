@@ -560,6 +560,39 @@ fn the_release_tier_prints_progress_not_one_line_per_test() {
 }
 
 #[test]
+fn the_profile_the_tests_build_in_has_no_debug_info() {
+    // `test` and `test-opt` inherit `dev`, so `dev` decides (#534). Neither
+    // may turn debug info back on for itself.
+    let cargo = std::fs::read_to_string(repo().join("Cargo.toml")).unwrap();
+    let section = |name: &str| {
+        cargo
+            .split(&format!("[profile.{name}]"))
+            .nth(1)
+            .map(|rest| {
+                rest.split('\n')
+                    .take_while(|line| !line.starts_with('['))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+    };
+    let dev = section("dev").expect("Cargo.toml has a [profile.dev]");
+    assert!(
+        dev.lines().any(|line| line.trim() == "debug = false"),
+        "[profile.dev] does not say `debug = false`:\n{dev}"
+    );
+    for name in ["test", "test-opt"] {
+        if let Some(profile) = section(name) {
+            assert!(
+                !profile
+                    .lines()
+                    .any(|line| line.split('=').next().map(str::trim) == Some("debug")),
+                "[profile.{name}] sets its own debug info:\n{profile}"
+            );
+        }
+    }
+}
+
+#[test]
 fn optimized_test_profile_keeps_test_codegen_defaults_and_release_profile_intact() {
     let cargo = std::fs::read_to_string(repo().join("Cargo.toml")).unwrap();
     let profile = cargo
