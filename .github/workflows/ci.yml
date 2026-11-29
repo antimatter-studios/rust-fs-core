@@ -169,6 +169,19 @@ jobs:
       - name: Destroy the ZFS guest
         if: always() && env.FLTH_VM_PROFILE == 'zfs'
         run: bash .github/actions/zfs-guest/destroy.sh
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
         uses: actions/upload-artifact@v4
@@ -266,6 +279,19 @@ jobs:
         env:
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
         uses: actions/upload-artifact@v4
@@ -351,6 +377,19 @@ jobs:
         env:
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
         uses: actions/upload-artifact@v4
@@ -473,6 +512,19 @@ jobs:
       - name: Destroy the ZFS guest
         if: always() && env.FLTH_VM_PROFILE == 'zfs'
         run: bash .github/actions/zfs-guest/destroy.sh
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh coverage
       - name: keep the coverage transcript and report
         if: always()
         uses: actions/upload-artifact@v4
