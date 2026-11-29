@@ -453,15 +453,19 @@ runs it against the calling repository:
 
 - `scripts/core.sh guest-rust-run NAME SHARE SIBLING... -- COMMAND...`, run
   by a driver's `scripts/guest-suite.sh` inside the VM, refuses unless
-  `FLTH_GUEST=1`, links each staged sibling at `../SIBLING` (in the guest,
-  `/SIBLING`), exports `RUSTUP_HOME`/`CARGO_HOME` under `/var/lib/NAME-rust`
-  and `CARGO_TARGET_DIR=/var/cache/NAME-target`, installs the toolchain
+  `FLTH_GUEST=1`, links each staged sibling at `../SIBLING`, exports
+  `RUSTUP_HOME`/`CARGO_HOME` under `/var/lib/NAME-rust` and
+  `CARGO_TARGET_DIR=/var/cache/NAME-target`, installs the toolchain
   through `guest-rust-toolchain`, and runs COMMAND from the caller. The
   bootstrap cannot find core before core is linked, so the caller sets
   `FS_CORE_ROOT=/share/siblings/rust-fs-core` for this one call. It is not
   named `guest-suite`, because that is each driver's own guest command and
   family-check would take it for a copy. `tests/scripts/test-stage-siblings.sh`
-  and `tests/scripts/test-guest-rust-run.sh` drive both (#195).
+  and `tests/scripts/test-guest-rust-run.sh` drive both (#195). In a shared
+  guest, it runs from the harness's copy at `FLTH_RUN_ROOT/tree`, with the
+  sibling links under that run root and the host worktree hash appended to
+  the Cargo target directory. `tests/scripts/test-guest-rust-run-shared.sh`
+  drives concurrent runs and a later run reusing the consumer cache (#437).
 
 - `scripts/tier.sh progress [LOG-NAME]`, run from a repository, prints how far
   each of its tiers has got from `tmp/logs`: build or test phase, crates or
