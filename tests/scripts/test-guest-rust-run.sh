@@ -110,7 +110,8 @@ run() {
     local envs=()
     while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
     shift
-    out="$(cd "$CALLER" && env FS_CORE_ROOT="$REPO" PATH="$STUBS:$PATH" STUB_LOG="$LOG" \
+    # -u: this test may itself run inside a shared guest, whose run it is not.
+    out="$(cd "$CALLER" && env -u FLTH_RUN_ROOT FS_CORE_ROOT="$REPO" PATH="$STUBS:$PATH" STUB_LOG="$LOG" \
         FLTH_GUEST=1 FS_CORE_GUEST_VAR="$VAR" SUITE_REPORT="$REPORT" "${envs[@]}" \
         bash scripts/core.sh guest-rust-run "$@" 2>&1)"
     status=$?
@@ -179,6 +180,48 @@ run -- fs-example "$SHARE" rust-fs-core -- "$SANDBOX/suite"
 [ "$status" -eq 0 ] && [ "$(readlink "$GUEST/rust-fs-core")" = "$SHARE/siblings/rust-fs-core" ] &&
     ok "a stale link is pointed at the staged sibling" ||
     bad "a stale link was kept (status $status): $(readlink "$GUEST/rust-fs-core")"
+
+# --- in a shared guest, the build is the tree's ----------------------------
+# The harness mounts every tree at /repo and names each run's root
+# <hash of the tree's host path>-<run>, in FLTH_RUN_ROOT.
+fresh
+run FLTH_RUN_ROOT=/runs/0a1b2c3d-00112233445566ff -- fs-example "$SHARE" rust-fs-core -- "$SANDBOX/suite"
+first="$(said CARGO_TARGET_DIR)"
+[ "$status" -eq 0 ] && [ "$first" = "$VAR/cache/fs-example-target-0a1b2c3d" ] &&
+    ok "a shared guest's run builds in a directory of its tree's" ||
+    bad "a run's build directory: status $status, '$first': $out"
+run FLTH_RUN_ROOT=/runs/0a1b2c3d-worktree -- fs-example "$SHARE" rust-fs-core -- "$SANDBOX/suite"
+[ "$status" -eq 0 ] && [ "$(said CARGO_TARGET_DIR)" = "$first" ] &&
+    ok "another run of that tree builds on what it left" ||
+    bad "the same tree again: status $status, '$(said CARGO_TARGET_DIR)'"
+run FLTH_RUN_ROOT=/runs/9f8e7d6c-00112233445566ff -- fs-example "$SHARE" rust-fs-core -- "$SANDBOX/suite"
+[ "$status" -eq 0 ] && [ "$(said CARGO_TARGET_DIR)" = "$VAR/cache/fs-example-target-9f8e7d6c" ] &&
+    ok "another tree of the same driver builds somewhere else" ||
+    bad "another tree: status $status, '$(said CARGO_TARGET_DIR)'"
+for root in /runs/nothing /runs/-worktree /runs/0a1b2c3d- '/runs/a b-worktree'; do
+    rm -f "$REPORT"
+    run "FLTH_RUN_ROOT=$root" -- fs-example "$SHARE" rust-fs-core -- "$SANDBOX/suite"
+    [ "$status" -ne 0 ] && [ ! -e "$REPORT" ] && grep -q 'FLTH_RUN_ROOT' <<<"$out" &&
+        ok "a run root '$root' that names no tree is refused" ||
+        bad "run root '$root': status $status, '$out'"
+done
+
+# --- two first runs make one link at once ------------------------------------
+# The link is on the guest's root, which every run shares. This ln makes it
+# and then fails, as the one that lost the race does.
+fresh
+mkdir -p "$SANDBOX/racing"
+cat > "$SANDBOX/racing/ln" <<'EOF'
+#!/usr/bin/env bash
+PATH="${PATH#*:}" ln "$@"
+echo "ln: failed to create symbolic link: File exists (stub)" >&2
+exit 1
+EOF
+chmod +x "$SANDBOX/racing/ln"
+run "PATH=$SANDBOX/racing:$STUBS:$PATH" -- fs-example "$SHARE" rust-fs-core -- "$SANDBOX/suite"
+[ "$status" -eq 0 ] && [ "$(readlink "$GUEST/rust-fs-core")" = "$SHARE/siblings/rust-fs-core" ] &&
+    ok "a link another run made first is the link wanted" ||
+    bad "a lost race for the link: status $status, '$out'"
 
 # --- refusals ------------------------------------------------------------------
 fresh
