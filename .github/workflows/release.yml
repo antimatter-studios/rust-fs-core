@@ -41,7 +41,14 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
       - name: verify packaged output-budget script
         shell: bash
         run: |
