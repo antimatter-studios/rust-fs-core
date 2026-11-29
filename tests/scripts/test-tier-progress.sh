@@ -111,6 +111,12 @@ contains "$(progress empty)" "eta unknown" "and has no ETA to give"
 same "$(progress half | wc -l | tr -d ' ')" 1 "a name asks for that tier alone"
 same "$(progress | wc -l | tr -d ' ')" 3 "no name lists one line per tier"
 
+record counted 10 20 0
+printf 'running 6 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\ntest d ... ignored\nrunning 4 tests\ntest e ... ok\n' >> "$LOGS/counted.log"
+contains "$(progress counted)" "tests 5 of 10" "tests done against the total of the binaries started so far"
+record unknown 10 20 0
+contains "$(progress unknown)" "tests 0 of unknown" "and no total while no binary has started"
+
 progress nosuch > "$SANDBOX/out" 2>&1
 same "$?" 1 "a tier with no record fails"
 contains "$(cat "$SANDBOX/out")" "nosuch" "and names what it looked for"

@@ -28,7 +28,7 @@ pretty() {
 }
 
 report() {
-    local meta="$1" name log started max pid ended status now lines failed p state elapsed eta
+    local meta="$1" name log started max pid ended status now lines failed tests_done tests_total total_text p state elapsed eta
     name="$(basename "$meta" .meta)"
     log="$LOGS/$name.log"
     started="$(field "$meta" started)"
@@ -42,12 +42,20 @@ report() {
     now="$(date +%s)"
     lines=0
     failed=0
+    tests_done=0
+    tests_total=0
     if [ -f "$log" ]; then
         lines="$(wc -l < "$log" | tr -d ' ')"
         # A failed test is `test NAME ... FAILED`, or `NAME --- FAILED` under
         # libtest's --quiet. A binary's `test result: FAILED.` line is neither.
         failed="$(grep -aEc '^test .* \.\.\. FAILED|^.+ --- FAILED$' "$log")"
+        # A test is done when libtest prints its verdict; the total is the sum of
+        # the `running N tests` lines of the binaries started so far, so it grows
+        # as binaries start and is unknown until the first one does.
+        tests_done="$(grep -acE '^test .* \.\.\. (ok|FAILED|ignored)$' "$log")"
+        tests_total="$(awk '/^running [0-9]+ tests?$/ { sum += $2 } END { print sum + 0 }' "$log")"
     fi
+    if [ "$tests_total" -gt 0 ]; then total_text="$tests_total"; else total_text=unknown; fi
     if [ "$max" -gt 0 ]; then p=$((lines * 100 / max)); else p=99; fi
     [ "$p" -le 99 ] || p=99
     if [ -n "$ended" ]; then
@@ -65,8 +73,8 @@ report() {
             eta=none
         fi
     fi
-    printf '%s  %s  %s/%s lines  %s%%  %s failed  elapsed %s  eta %s\n' \
-        "$name" "$state" "$lines" "$max" "$p" "$failed" "$(pretty "$elapsed")" "$eta"
+    printf '%s  %s  %s/%s lines  %s%%  %s failed  tests %s of %s  elapsed %s  eta %s\n' \
+        "$name" "$state" "$lines" "$max" "$p" "$failed" "$tests_done" "$total_text" "$(pretty "$elapsed")" "$eta"
 }
 
 if [ $# -gt 0 ]; then
