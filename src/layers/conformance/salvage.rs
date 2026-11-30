@@ -32,11 +32,16 @@
 //!
 //! # Two ways to give the images
 //!
-//! [`Driver`] hands each image over as a `Vec<u8>`, and [`run`] checks it. For
-//! images too large to hold several of in memory, [`SourceDriver`] hands over
-//! sources to read instead, and [`run_sources`] checks the same rules: a damaged
-//! case is a source of its own, usually an [`Overlay`] of its damage on the
-//! healthy one, and the strict API is given an owned handle it can mount.
+//! Use [`SourceDriver`] and [`run_sources`]. A driver hands over sources to
+//! read, the healthy image as a file (a [`FileVolume`](crate::test_support::FileVolume)
+//! or a fixture's `FileDevice`), and a damaged case is a source of its own,
+//! usually an [`Overlay`] of its damage on the healthy one. No image is held in
+//! memory, and the strict API is given an owned handle it can mount.
+//!
+//! [`Driver`] and [`run`] are the older form, which hands each image over as a
+//! `Vec<u8>`: every image, and every damaged copy of it, is held whole in the
+//! test's memory. Disk images belong on disk. They remain only until the
+//! family's drivers have moved to [`SourceDriver`], and are then removed.
 //!
 //! A rule that ran no checks fails the report: a set that quietly declines to
 //! run reads exactly like one that passes. A driver runs it from a test:
@@ -101,7 +106,10 @@ const FEATURES: [Feature; 9] = [
 ];
 
 /// What a driver hands the conformance set: its salvage adapter, its strict
-/// API and its test images.
+/// API and its test images, each held whole in memory.
+///
+/// New drivers use [`SourceDriver`], which reads its images from files; this
+/// form is removed once the family's drivers have moved.
 pub trait Driver {
     /// The driver's salvage adapter. Its candidate detail must compare, so
     /// the set can tell whether two answers agree.
