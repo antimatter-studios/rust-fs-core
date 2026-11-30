@@ -317,27 +317,15 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-  test-windows-gate:
-    needs: [changes]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick windows-x64
-
   test-windows:
     name: test / windows-latest
-    needs: [changes, test-windows-gate]
+    needs: [changes]
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.test-windows-gate.outputs.runner }}
+    # The Ryzen Windows image enumerates a volume that rejects the disk-extents
+    # IOCTL. Use the hosted image so the mounted-image checks can run.
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -612,7 +600,7 @@ jobs:
 
   ci-ok-gate:
     if: always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -637,7 +625,7 @@ jobs:
     # ask it for AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP -- it never runs the
     # suite, so it has no privilege gap to acknowledge.
     if: always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded
