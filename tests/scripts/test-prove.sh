@@ -54,7 +54,8 @@ has "FAIL lint (exit 7) — output: tmp/logs/prove-lint.log"
 grep -Fqx "lint said no" tmp/logs/prove-lint.log || fail "the task's log does not hold its output"
 has "PASS test:debug — output: tmp/logs/prove-test-debug.log"
 has "PASS check:semver — log: tmp/logs/semver.log, output: tmp/logs/prove-check-semver.log"
-has "FAIL test:loud (exit 65) — log: tmp/logs/loud.log, output: tmp/logs/prove-test-loud.log"
+has "PASS test:loud — log: tmp/logs/loud.log, output: tmp/logs/prove-test-loud.log"
+grep -Fq "WARNING over budget" tmp/logs/prove-test-loud.log || fail "the budget warning is missing"
 has "PASS coverage — output: tmp/logs/prove-coverage.log"
 case "$output" in *"NOT COVERED"*) fail "an x86_64 Linux host was told something is not covered" ;; esac
 

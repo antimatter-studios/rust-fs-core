@@ -2,7 +2,7 @@
 # prove.sh [--not-covered JOB]... TASK... -- run chore tasks in order,
 # going on after a failure so the whole picture shows, and end with a verdict
 # naming each task and its logs. It fails when any task fails, with whatever
-# status that task failed with: an over-budget tier fails here as it does in CI.
+# status that task failed with; output-budget warnings follow the tier runner.
 # Run in place, from the repository whose tasks it runs, as
 # `bash ../rust-fs-core/scripts/prove.sh ...`; this file is the only copy.
 #
