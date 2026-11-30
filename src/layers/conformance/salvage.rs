@@ -33,7 +33,7 @@
 //! # Two ways to give the images
 //!
 //! Use [`SourceDriver`] and [`run_sources`]. A driver hands over sources to
-//! read, the healthy image as a file (a [`FileVolume`](crate::test_support::FileVolume)
+//! read, the healthy image as a file (a `test_support::FileVolume`
 //! or a fixture's `FileDevice`), and a damaged case is a source of its own,
 //! usually an [`Overlay`] of its damage on the healthy one. No image is held in
 //! memory, and the strict API is given an owned handle it can mount.
