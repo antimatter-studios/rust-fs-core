@@ -78,8 +78,10 @@ while arguments:
 local = [split(line) for name in proved for line in task_lines(name, set())]
 
 
-def is_setup(line):
-    """Preparing the runner: packages, a kernel module, a probe for PyYAML."""
+def is_runner_housekeeping(line):
+    """Preparing the runner or releasing the job's isolated guest."""
+    if line == "bash .github/actions/zfs-guest/destroy.sh":
+        return True
     return all(
         re.match(r"(sudo (apt-get|modprobe) |python3 -c 'import yaml')", part.strip())
         for part in re.split(r"&&|\|\|", line)
@@ -123,7 +125,7 @@ for job_id, job in jobs.items():
     for step in job.get("steps", []):
         env = {key: str(value) for key, value in step.get("env", {}).items()}
         for line in lines(step.get("run", "")):
-            if is_setup(line) or is_shell_frame(line):
+            if is_runner_housekeeping(line) or is_shell_frame(line):
                 continue
             checked += 1
             _, words = split(line)
