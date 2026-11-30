@@ -2,10 +2,13 @@
 set -euo pipefail
 
 : "${FLTH_RUN_ROOT:?The CI tier must run in the harness guest}"
+printf 'ZFS guest kernel: %s\n' "$(uname -r)"
+zfs version
 export RUSTUP_HOME=/var/lib/rust-fs-core/rustup CARGO_HOME=/var/lib/rust-fs-core/cargo
 export PATH="/repo/$1:$CARGO_HOME/bin:$PATH"
 export FS_CORE_ROOT=/repo
 export RUNNER_OS=Linux CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash /repo/.github/actions/zfs-guest/test-runner.sh"
 # Use the guest-local disk for Cargo and keep the transcript and HTML report
 # in the shared checkout, where the host's artifact steps can read them.
 export CARGO_TARGET_DIR="$FLTH_RUN_ROOT/target"
