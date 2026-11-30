@@ -128,8 +128,9 @@ fn a_loud_pass_shows_the_requested_tail() {
             "--tail",
             "1",
             "--",
-            "printf",
-            "first\nlast\n",
+            "sh",
+            "-c",
+            "printf 'first\\nlast\\n'",
         ],
         false,
     );
