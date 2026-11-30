@@ -1,0 +1,5 @@
+[project]
+name = "rust-fs-core"
+
+[setup]
+script = ".github/actions/zfs-guest/setup.sh"

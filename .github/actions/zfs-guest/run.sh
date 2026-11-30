@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${FLTH_RUN_ROOT:?The CI tier must run in the harness guest}"
+export RUSTUP_HOME=/var/lib/rust-fs-core/rustup CARGO_HOME=/var/lib/rust-fs-core/cargo
+export PATH="/repo/$1:$CARGO_HOME/bin:$PATH"
+export RUNNER_OS=Linux CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1
+# Use the guest-local disk for Cargo and keep the transcript and HTML report
+# in the shared checkout, where the host's artifact steps can read them.
+export CARGO_TARGET_DIR="$FLTH_RUN_ROOT/target"
+cleanup() {
+    df -h "$FLTH_RUN_ROOT" >&2 || true
+    if [ -d "$CARGO_TARGET_DIR" ]; then
+        du -sh "$CARGO_TARGET_DIR" >&2 || true
+        rm -rf -- "$CARGO_TARGET_DIR"
+    fi
+}
+trap cleanup EXIT
+if [ -x "$1/cargo-llvm-cov" ]; then
+    rustup component add llvm-tools-preview
+fi
+bash --noprofile --norc -eo pipefail "$1/run"

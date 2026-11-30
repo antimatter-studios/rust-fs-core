@@ -12,10 +12,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # KERNEL MODULES (#471): a job that loads one (modprobe, insmod, ZFS), or that
-  # needs KVM, has its gate ask for linux-x64-kvm, never linux-x64. The VPS
-  # runners cannot load modules, and the KVM class never answers one of them:
-  # only a KVM runner, or GitHub's ubuntu-24.04.
+  # The ZFS profile needs linux-x64-kvm. VPS runners lack KVM, and the
+  # gate falls back to GitHub's ubuntu-24.04 when no KVM runner is available.
   # tests/module_loading_jobs_hosted.rs holds this.
   test-gate:
     runs-on: antimatter-vps-gate
@@ -30,10 +28,7 @@ jobs:
     name: test
     needs: test-gate
     runs-on: ${{ needs.test-gate.outputs.runner }}
-    # The same acknowledgement as ci.yml's `test` and `coverage` jobs:
-    # tests/device_node_size.rs needs a loop device, this runner is not
-    # root, and without the variable the test fails rather than skips.
-    # Declared on the job so every suite run below has it.
+    # Carry the Linux privilege acknowledgement into both test tiers.
     env:
       AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
     steps:
@@ -47,13 +42,6 @@ jobs:
           toolchain: 1.95.0
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # THE SAME LINUX MOUNT ORACLES AS ci.yml's `test` job. The mounted-
-      # transfer tests attach, format and mount real loop devices, a ZFS
-      # pool among them (tests/transfer_exclusive.rs, #389), and fail
-      # rather than skip without the tools: v0.4.0's run stopped on
-      # "sudo: zpool: command not found" (run 40031105492).
-      - name: Linux mounted-transfer oracle prerequisites
-        run: sudo apt-get update && sudo apt-get install -y util-linux e2fsprogs fdisk udev btrfs-progs zfsutils-linux && sudo modprobe zfs
       - name: verify packaged output-budget script
         shell: bash
         run: |
@@ -72,12 +60,14 @@ jobs:
             exit 1
           fi
 
+      - uses: ./.github/actions/zfs-guest
       # THE FLOORS AND BUDGETS OF ci.yml AND chores.yml (#516), which
       # tests/ci_profile.rs holds. The debug tier runs libtest with --quiet,
       # a dot per test instead of a line: listing every test it printed 1187
       # lines / 71,046 bytes (run 45857521244, test / ubuntu-latest), too
       # close to the 1200-line budget (#518).
       - name: test (debug, quiet and budgeted)
+        shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
           bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
           bash scripts/core.sh test-floor debug 488
@@ -93,10 +83,14 @@ jobs:
       # assertion that fails every green run. tests/ci_profile.rs refuses
       # that combination.
       - name: test (release, quiet and budgeted)
+        shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
           bash scripts/tier.sh "test (release)" release 1000 60000 -- cargo test --locked --release --all-targets --features cli,layers -- --quiet
           bash scripts/core.sh test-floor release 488
           bash scripts/transfer-floors.sh release
+      - name: Destroy the ZFS guest
+        if: always() && env.FLTH_VM_PROFILE == 'zfs'
+        run: bash .github/actions/zfs-guest/destroy.sh
       - name: keep the full test transcripts
         if: always()
         uses: actions/upload-artifact@v4
