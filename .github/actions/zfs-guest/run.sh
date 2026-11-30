@@ -7,6 +7,10 @@ zfs version
 export RUSTUP_HOME=/var/lib/rust-fs-core/rustup CARGO_HOME=/var/lib/rust-fs-core/cargo
 export PATH="/repo/$1:$CARGO_HOME/bin:$PATH"
 export FS_CORE_ROOT=/repo
+# Virtiofs reports the host owner's UID, even for fixture repos made in the guest.
+export GIT_CONFIG_COUNT=2
+export GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/repo
+export GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1='/repo/tmp/*'
 export RUNNER_OS=Linux CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash /repo/.github/actions/zfs-guest/test-runner.sh"
 # Use the guest-local disk for Cargo and keep the transcript and HTML report
