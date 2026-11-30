@@ -4,6 +4,7 @@ set -euo pipefail
 : "${FLTH_RUN_ROOT:?The CI tier must run in the harness guest}"
 export RUSTUP_HOME=/var/lib/rust-fs-core/rustup CARGO_HOME=/var/lib/rust-fs-core/cargo
 export PATH="/repo/$1:$CARGO_HOME/bin:$PATH"
+export FS_CORE_ROOT=/repo
 export RUNNER_OS=Linux CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1
 # Use the guest-local disk for Cargo and keep the transcript and HTML report
 # in the shared checkout, where the host's artifact steps can read them.

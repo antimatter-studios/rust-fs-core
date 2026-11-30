@@ -8,4 +8,5 @@ modprobe loop
 
 cd /repo
 export RUSTUP_HOME=/var/lib/rust-fs-core/rustup CARGO_HOME=/var/lib/rust-fs-core/cargo
-bash scripts/core.sh guest-rust-toolchain
+# The harness mounts this checkout at /repo before Cargo is installed.
+FS_CORE_ROOT=/repo bash scripts/core.sh guest-rust-toolchain
