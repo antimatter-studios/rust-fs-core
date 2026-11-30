@@ -186,7 +186,7 @@ impl FileVolume {
     pub fn differences(&self, other: &FileVolume, unit: usize) -> Vec<u64> {
         assert_eq!(self.len, other.len, "volumes of different lengths");
         assert!(
-            unit > 0 && CHUNK % unit == 0,
+            unit > 0 && CHUNK.is_multiple_of(unit),
             "a unit must divide a mebibyte"
         );
         let mut left = File::open(&self.path).expect("open the volume");
