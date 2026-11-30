@@ -37,15 +37,7 @@
 //!
 //! # Why this is an integration test and not a module under `src/`
 //!
-//! Cargo discovers `tests/*.rs` on its own, so there is no declaration
-//! anywhere that can be deleted to switch this off, and `Cargo.toml`
-//! sets no `autotests = false`. A guard living as a file under `src/`
-//! behind a `#[cfg(test)] mod` line has no such protection: lose the
-//! one line and the file stays, compiles into nothing, and asserts
-//! nothing, with no lint to say so. That happened once already on a
-//! sibling repository's version of this fix -- a `git reset --hard`
-//! took the `mod` line, the suite went green, and seven assertions
-//! silently ceased to exist.
+//! The workflow guards run as part of the combined integration target.
 //!
 //! The runtime probe in `src/lib.rs` is the deliberate exception, and
 //! is inline in `lib.rs` for the same reason: it must be part of the
@@ -246,13 +238,14 @@ fn every_tier_has_one_floor_and_one_budget_wherever_it_is_stated() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The per-OS transfer floors are checked wherever a tier runs, not by CI
-/// alone (#516). `tests/scripts/test-transfer-floors.sh` tests the script.
+/// The per-OS transfer floors are checked wherever a tier runs (#516).
+/// `tests/scripts/test-transfer-floors.sh` tests the script.
 #[test]
 fn every_local_and_release_tier_checks_the_per_os_transfer_floors() {
     let mut missing = Vec::new();
     for (file, tiers) in [
         ("chores.yml", &["debug", "release", "coverage"][..]),
+        (".github/workflows/ci.yml", &["debug", "coverage"][..]),
         (".github/workflows/release.yml", &["debug", "release"][..]),
     ] {
         let text = read_or_panic(&manifest_dir().join(file));

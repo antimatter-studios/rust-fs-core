@@ -1,7 +1,5 @@
 //! Import publication is transactional; the standard SHA-256 vector grades bytes.
 #![cfg(feature = "cli")]
-#[path = "support/bounded.rs"]
-mod bounded;
 
 use fs_core::cli::clap::Command;
 use fs_core::cli::transfer::{self, FileSink, ImportRequest, Input, CHUNK};
@@ -656,7 +654,7 @@ fn cancellation_during_persistence_aborts_before_publication() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "cancellation_during_persistence_aborts_before_publication",
+                "transfer_import::cancellation_during_persistence_aborts_before_publication",
             ])
             .env("CORE_IMPORT_SIGNAL_CHILD", "1")
             .output()

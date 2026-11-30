@@ -1,7 +1,5 @@
 //! Progress is checked against captured process streams and real host metadata.
 #![cfg(feature = "cli")]
-#[path = "support/bounded.rs"]
-mod bounded;
 
 use fs_core::cli::clap::Command;
 use fs_core::cli::transfer::{
@@ -88,7 +86,7 @@ fn captured_stdout_contains_only_content_in_every_mode() {
         let out = Process::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "captured_stdout_contains_only_content_in_every_mode",
+                "transfer_progress::captured_stdout_contains_only_content_in_every_mode",
                 "--quiet",
             ])
             .env("TRANSFER_PROGRESS_CHILD", mode)

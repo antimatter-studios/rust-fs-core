@@ -43,7 +43,7 @@ chore_min_version: 0.6.0
 # The floor rises to 348 for #251's four additional verification cases
 # (three integration tests and one post-sync corruption test on every OS).
 # #252 adds nine alias/edge cases on every OS (fourteen on Linux), raising
-# the floor to 357; .github/transfer-test-floors.txt also guards each target.
+# the floor to 357; .github/transfer-test-floors.txt guards each transfer module.
 # #275 adds seven advisory-lock cases on every OS, raising the floor to 364.
 # #254 adds five portable tree cases, raising the floor to 369 (six on Unix).
 # #255 adds five portable collision cases, raising the floor to 374; macOS

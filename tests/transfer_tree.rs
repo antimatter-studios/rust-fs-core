@@ -1,7 +1,5 @@
 //! Tree transfers checked against real host files and the platform SHA-256 tool.
 #![cfg(feature = "cli")]
-#[path = "support/bounded.rs"]
-mod bounded;
 
 use fs_core::cli::clap::Command as Cmd;
 use fs_core::cli::transfer::{
@@ -16,17 +14,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(target_os = "macos")]
-#[path = "support/image_create.rs"]
-mod image_create;
+use crate::support::image_create;
 
 #[cfg(target_os = "macos")]
-#[path = "support/image_detach.rs"]
-mod image_detach;
+use crate::support::image_detach;
 
 #[cfg(target_os = "macos")]
-#[allow(dead_code)]
-#[path = "support/hdiutil_attachment.rs"]
-mod hdiutil_attachment;
+use crate::support::hdiutil_attachment;
 
 struct Host {
     root: PathBuf,
@@ -624,7 +618,7 @@ mod killed_case_oracle {
     use std::process::{Child, Stdio};
     use std::time::{Duration, Instant};
 
-    const CHILD_TEST: &str = "killed_case_oracle::case_oracle_child";
+    const CHILD_TEST: &str = "transfer_tree::killed_case_oracle::case_oracle_child";
     const READY: &str = "FS_CORE_CASE_CHILD_READY";
     const MODE: &str = "FS_CORE_CASE_CHILD_MODE";
     const BOUND: Duration = Duration::from_secs(90);

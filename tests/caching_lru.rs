@@ -3,7 +3,7 @@
 use fs_core::{BlockDevice, BlockRead, CachingDevice, Result};
 use std::sync::{Arc, Mutex};
 
-mod common;
+use crate::common;
 
 struct CountingDev {
     size: u64,

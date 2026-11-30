@@ -3,9 +3,6 @@
 
 #![cfg(feature = "cli")]
 
-#[path = "support/bounded.rs"]
-mod bounded;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 

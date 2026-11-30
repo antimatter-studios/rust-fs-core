@@ -1,9 +1,6 @@
 //! The operating system's locks, held by another process, are the oracle.
 #![cfg(feature = "cli")]
 
-#[path = "support/bounded.rs"]
-mod bounded;
-
 use std::fs::{self, File};
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -13,8 +10,7 @@ use fs_core::cli::transfer::{self, Destination, FileSink, FileSource, ImageLock}
 use fs_core::cli::CliError;
 
 #[cfg(unix)]
-#[path = "support/fork_holder.rs"]
-mod fork_holder;
+use crate::support::fork_holder;
 
 #[cfg(unix)]
 #[test]
@@ -71,7 +67,8 @@ impl Drop for Scratch {
 // whole-file locks; only the child uses the transfer guard under test.
 fn child(test: &str, image: &Path) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", test, "--nocapture"])
+    let test = format!("transfer_exclusive::{test}");
+    cmd.args(["--exact", &test, "--nocapture"])
         .env("TRANSFER_LOCK_CHILD_IMAGE", image)
         .stdin(Stdio::null());
     cmd

@@ -2,6 +2,7 @@
 name = "rust-fs-core"
 version = "0.5.1"
 edition = "2021"
+autotests = false
 # The oldest toolchain the crate builds on with every feature on: the `cli`
 # feature's transfer locks use `File::try_lock`, stable since 1.89.0 (#379).
 rust-version = "1.89"
@@ -99,6 +100,28 @@ toml = "1.1.5"
 # signal it handles, so the test sends a second only after a first exists.
 signal-hook = { version = "0.3.18", default-features = false }
 
+[[test]]
+name = "main"
+path = "tests/main.rs"
+
+# The static-library task invokes this contract check on its own.
+[[test]]
+name = "header_names_the_built_library"
+path = "tests/header_names_the_built_library.rs"
+
+# The memory bound measures every live byte in this process.
+[[test]]
+name = "transfer_bounded"
+path = "tests/transfer_bounded.rs"
+
+# The replay installs a process-wide panic hook and exits on a hung decoder.
+[[test]]
+name = "fuzz_decoders"
+path = "tests/fuzz_decoders.rs"
+
+[profile.test]
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1
@@ -108,6 +131,7 @@ panic = "unwind"
 [profile.test-opt]
 inherits = "dev"
 opt-level = 3
+debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1

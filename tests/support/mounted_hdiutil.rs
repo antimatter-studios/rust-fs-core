@@ -4,9 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[path = "hdiutil_attachment.rs"]
-mod hdiutil_attachment;
-use hdiutil_attachment::OwnedImage;
+use crate::support::hdiutil_attachment::OwnedImage;
 
 fn run(tool: &str, args: &[&OsStr]) -> Output {
     let output = Command::new(tool)

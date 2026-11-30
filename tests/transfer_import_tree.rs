@@ -1,7 +1,5 @@
 //! Host files and the platform SHA-256 tool independently grade tree imports.
 #![cfg(feature = "cli")]
-#[path = "support/bounded.rs"]
-mod bounded;
 
 use fs_core::cli::clap::Command;
 use fs_core::cli::transfer::{self, FileSink, ImportRequest, ImportTreeOptions, Input, TreeSink};

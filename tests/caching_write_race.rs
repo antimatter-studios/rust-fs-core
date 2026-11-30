@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-mod common;
+use crate::common;
 
 /// A device that parks, once, inside whichever operation it was armed for,
 /// after announcing that it has got that far.

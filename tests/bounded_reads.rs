@@ -1,7 +1,6 @@
 //! The bounded-memory file helpers (`tests/support/bounded.rs`, #450).
 
-#[path = "support/bounded.rs"]
-mod bounded;
+use crate::bounded;
 
 use bounded::{Difference, SMALL_FILE_LIMIT};
 use std::path::PathBuf;

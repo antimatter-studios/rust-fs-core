@@ -30,7 +30,7 @@ use fs_core::{BlockRead, CachingDevice, Result};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-mod common;
+use crate::common;
 
 const BS: u64 = 8;
 /// The block every racer asks for.

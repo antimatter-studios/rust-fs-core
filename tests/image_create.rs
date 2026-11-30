@@ -2,8 +2,7 @@
 //! stand-ins print the stderr the real tool prints, so the retry rule is
 //! exercised without creating anything on the host (#444).
 #![cfg(unix)]
-#[path = "support/image_create.rs"]
-mod image_create;
+use crate::support::image_create;
 
 use std::ffi::OsStr;
 use std::fs;

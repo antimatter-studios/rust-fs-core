@@ -7,7 +7,7 @@
 
 use fs_core::error::Error;
 
-mod common;
+use crate::common;
 
 /// A WILD OFFSET IS A SHORT READ, NOT A CRASH. `offset as usize`
 /// followed by `start + buf.len()` computes the end before the bounds
