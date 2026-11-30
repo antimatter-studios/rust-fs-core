@@ -26,8 +26,7 @@ The two things not to do, in the order they are tempting:
 - **Do not route around the wrapper.** A tier invoked directly is a tier with
   no budget, no log and no floor, and it reports exactly the same green.
 
-Exit 65 is the status a reader meets having read nothing else, which is why the
-verdict points here rather than assuming the rule is already known.
+The over-budget warning points here so the rule is easy to find.
 
 ## Resolver contract for standalone clones
 
@@ -80,10 +79,11 @@ The stable behavior is:
   log on a failure. It defaults to 0, because the reader who pays most for a
   tail is an agent re-reading its transcript, and the assertion it wants is
   usually further up the log than its last page;
-- a passing command over its measured line or byte budget returns 65, and the
-  verdict names this document, because "raise the budget deliberately" does not
-  by itself say what a deliberate raise has to carry;
-- a passing, in-budget run exits 0 **even if its own verdict could not be
+- a passing command over its measured line or byte budget succeeds and prints
+  `output-budget: WARNING over budget` with the measurement, limit and log.
+  The configured tail is printed as on failure, unless verbose output already
+  showed it; the warning points to this document;
+- a passing run exits 0 **even if its own verdict could not be
   written**. The script's status is a claim about the command it wrapped, so a
   caller whose stdout is closed or full must not read a green tier as a failing
   one. The write error still reaches stderr;

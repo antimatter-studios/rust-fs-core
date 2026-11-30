@@ -813,9 +813,9 @@ fn the_tier_runner_reads_a_budget_from_the_callers_table() {
         ],
         &[],
     );
-    assert_eq!(
-        out.status.code(),
-        Some(65),
+    assert!(out.status.success(), "{}", printed(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("WARNING over budget"),
         "the row's budget was not applied: {}",
         printed(&out)
     );
