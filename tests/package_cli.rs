@@ -85,7 +85,7 @@ impl Default for Stub {
     }
 }
 
-/// A throwaway repository under this one's `tmp/`, removed on drop.
+/// A throwaway repository in the system temp directory, removed on drop.
 struct Caller {
     root: PathBuf,
 }
@@ -99,12 +99,12 @@ impl Caller {
     /// its `[package.metadata.package-cli]`.
     fn with(tag: &str, repo_name: &str, table: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = repo().join("tmp").join(format!(
+        let root = std::env::temp_dir().join(format!(
             "package-cli-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).expect("create a local directory for package fixtures");
         // The guard exists before anything that can panic, so a failed setup
         // still removes the tree.
         let caller = Caller { root };

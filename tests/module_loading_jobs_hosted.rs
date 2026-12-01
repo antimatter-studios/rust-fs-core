@@ -1,4 +1,4 @@
-//! A job that loads kernel modules never lands on a runner that cannot (#471).
+//! Kernel-module and ZFS guest jobs require the KVM runner class (#471).
 //!
 //! The self-hosted VPS runners have no `modprobe`, and a container runner
 //! generally cannot load a module on its host at all. Run 44712622276 failed
@@ -18,6 +18,21 @@ const HOSTED: &str = "ubuntu-24.04";
 
 /// The gate class such a job may ask for.
 const KVM_CLASS: &str = "linux-x64-kvm";
+
+const ZFS_SHELL: &str = "bash .github/actions/zfs-guest/shell.sh {0}";
+const ZFS_SETUP: &str = "./.github/actions/zfs-guest";
+
+fn steps<'a, 'b>(job: &'a Yaml<'b>) -> &'a [Yaml<'b>] {
+    field(job, "steps")
+        .and_then(Yaml::as_sequence)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn uses_zfs_guest(job: &Yaml) -> bool {
+    steps(job)
+        .iter()
+        .any(|step| field(step, "shell").and_then(Yaml::as_str) == Some(ZFS_SHELL))
+}
 
 /// This repository's workflow directory.
 fn workflows_dir() -> PathBuf {
@@ -121,7 +136,10 @@ fn judged(text: &str) -> Vec<(String, bool, String)> {
         .iter()
         .collect();
     let mut found = Vec::new();
-    for (name, job) in jobs.iter().filter(|(_, job)| loads_modules(job)) {
+    for (name, job) in jobs
+        .iter()
+        .filter(|(_, job)| loads_modules(job) || uses_zfs_guest(job))
+    {
         let name = name.as_str().unwrap_or("?").to_string();
         let runs_on = field(job, "runs-on")
             .and_then(|runs_on| runs_on.as_str())
@@ -154,8 +172,8 @@ fn judged(text: &str) -> Vec<(String, bool, String)> {
 fn every_module_loading_job_runs_where_modules_can_be_loaded() {
     let (checked, offending) = judged_in(&workflows_dir());
     // Fewer would mean the detection stopped finding the jobs, and the test
-    // would pass having checked nothing: ci.yml's Linux test and
-    // coverage jobs, and release.yml's test job.
+    // would pass having checked nothing: ci.yml's Linux test and coverage
+    // jobs, and release.yml's test job, all use the ZFS guest.
     assert!(
         checked >= 3,
         "expected at least 3 module-loading Linux jobs, found {checked}"
@@ -166,6 +184,49 @@ fn every_module_loading_job_runs_where_modules_can_be_loaded() {
          `{KVM_CLASS}` (#471):\n{}",
         offending.join("\n")
     );
+}
+
+#[test]
+fn zfs_tiers_use_the_guest_and_workflows_never_load_host_zfs() {
+    let dir = workflows_dir();
+    for file in workflow_files(&dir) {
+        let text = std::fs::read_to_string(dir.join(&file)).unwrap();
+        let docs = Yaml::load_from_str(&text).expect("the workflow parses");
+        let jobs = field(&docs[0], "jobs").and_then(Yaml::as_mapping).unwrap();
+        for (name, job) in jobs {
+            let name = name.as_str().unwrap();
+            assert!(
+                !scripts(job).lines().any(|line| {
+                    let mut words = line.split_whitespace();
+                    words.any(|word| word == "modprobe") && words.any(|word| word == "zfs")
+                }),
+                "{file}: {name} must load ZFS inside the guest"
+            );
+            let expected = match (file.as_str(), name) {
+                ("ci.yml", "test-linux" | "coverage") => 1,
+                ("release.yml", "test") => 2,
+                _ => 0,
+            };
+            let mut prepared = false;
+            let mut tiers = 0;
+            for step in steps(job) {
+                prepared |= field(step, "uses").and_then(Yaml::as_str) == Some(ZFS_SETUP);
+                if field(step, "shell").and_then(Yaml::as_str) == Some(ZFS_SHELL) {
+                    assert!(
+                        prepared,
+                        "{file}: {name} must prepare the guest before running a tier"
+                    );
+                    tiers += 1;
+                }
+            }
+            if expected > 0 {
+                assert_eq!(
+                    tiers, expected,
+                    "{file}: {name} must run its tiers in the guest"
+                );
+            }
+        }
+    }
 }
 
 /// The rule can fail: each way of reaching a runner, judged.

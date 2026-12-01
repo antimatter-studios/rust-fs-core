@@ -2,7 +2,7 @@
 //! when a pull request merges: it deletes the pull request's branch, unless
 //! something still needs it.
 //!
-//! The branch lives in a real bare repository under this one's `tmp/`, so
+//! The branch lives in a real bare repository in the system temp directory, so
 //! the delete is git's own `--force-with-lease`, the same push the workflow
 //! makes. `gh` is a stub that answers the questions the script asks: the
 //! default branch, whether a branch is protected, and which open pull
@@ -58,12 +58,12 @@ struct Remote {
 impl Remote {
     fn new(tag: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = repo().join("tmp").join(format!(
+        let root = std::env::temp_dir().join(format!(
             "branch-reap-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root).expect("create an owned directory for Git fixtures");
         let remote = Remote { root };
         fs::create_dir_all(remote.answers()).unwrap();
         let bare = remote.bare();

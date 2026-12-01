@@ -90,10 +90,8 @@ jobs:
 
   # The test suite runs once per platform, as three jobs rather than a matrix,
   # so each platform has its own gate and picks its own runner.
-  # KERNEL MODULES (#471): a job that loads one (modprobe, insmod, ZFS), or that
-  # needs KVM, has its gate ask for linux-x64-kvm, never linux-x64. The VPS
-  # runners cannot load modules, and the KVM class never answers one of them:
-  # only a KVM runner, or GitHub's ubuntu-24.04.
+  # The ZFS profile needs linux-x64-kvm. VPS runners lack KVM, and the
+  # gate falls back to GitHub's ubuntu-24.04 when no KVM runner is available.
   # tests/module_loading_jobs_hosted.rs holds this.
   test-linux-gate:
     needs: [changes]
@@ -110,7 +108,6 @@ jobs:
     name: test / ubuntu-latest
     needs: [changes, test-linux-gate]
     if: needs.changes.outputs.code == 'true'
-    # This job loads kernel modules, so its gate asks for a KVM runner.
     runs-on: ${{ needs.test-linux-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -135,9 +132,7 @@ jobs:
             }
           done
       - run: cargo build --locked --all-targets
-      - name: Linux mounted-transfer oracle prerequisites
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y util-linux e2fsprogs fdisk udev btrfs-progs zfsutils-linux && sudo modprobe zfs
+      - uses: ./.github/actions/zfs-guest
       # AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP ACKNOWLEDGES A REAL GAP.
       # tests/device_node_size.rs covers the Linux device-size probe's
       # success path with a loop device, and losetup needs root, which
@@ -170,7 +165,7 @@ jobs:
       # tests/ci_profile.rs reads this file and fails if no `cargo test`
       # in it runs without `--release` while setting this. See #90.
       - name: test (quiet, budgeted, with an executed-test floor)
-        shell: bash
+        shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
           bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
@@ -188,6 +183,9 @@ jobs:
         env:
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
+      - name: Destroy the ZFS guest
+        if: always() && env.FLTH_VM_PROFILE == 'zfs'
+        run: bash .github/actions/zfs-guest/destroy.sh
       - name: keep the full test transcript
         if: always()
         uses: actions/upload-artifact@v4
@@ -224,7 +222,6 @@ jobs:
     name: test / macos-latest
     needs: [changes, test-macos-gate]
     if: needs.changes.outputs.code == 'true'
-    # This job loads kernel modules, so its gate asks for a KVM runner.
     runs-on: ${{ needs.test-macos-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -249,9 +246,6 @@ jobs:
             }
           done
       - run: cargo build --locked --all-targets
-      - name: Linux mounted-transfer oracle prerequisites
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y util-linux e2fsprogs fdisk udev btrfs-progs zfsutils-linux && sudo modprobe zfs
       # AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP ACKNOWLEDGES A REAL GAP.
       # tests/device_node_size.rs covers the Linux device-size probe's
       # success path with a loop device, and losetup needs root, which
@@ -323,28 +317,15 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-  test-windows-gate:
-    needs: [changes]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick windows-x64
-
   test-windows:
     name: test / windows-latest
-    needs: [changes, test-windows-gate]
+    needs: [changes]
     if: needs.changes.outputs.code == 'true'
-    # This job loads kernel modules, so its gate asks for a KVM runner.
-    runs-on: ${{ needs.test-windows-gate.outputs.runner }}
+    # The Ryzen Windows image enumerates a volume that rejects the disk-extents
+    # IOCTL. Use the hosted image so the mounted-image checks can run.
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -363,9 +344,6 @@ jobs:
             }
           done
       - run: cargo build --locked --all-targets
-      - name: Linux mounted-transfer oracle prerequisites
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y util-linux e2fsprogs fdisk udev btrfs-progs zfsutils-linux && sudo modprobe zfs
       # AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP ACKNOWLEDGES A REAL GAP.
       # tests/device_node_size.rs covers the Linux device-size probe's
       # success path with a loop device, and losetup needs root, which
@@ -482,10 +460,8 @@ jobs:
         # executed-test floor.
         shell: bash
         run: for t in tests/scripts/*.sh; do bash "$t" || exit 1; done
-  # KERNEL MODULES (#471): a job that loads one (modprobe, insmod, ZFS), or that
-  # needs KVM, has its gate ask for linux-x64-kvm, never linux-x64. The VPS
-  # runners cannot load modules, and the KVM class never answers one of them:
-  # only a KVM runner, or GitHub's ubuntu-24.04.
+  # The ZFS profile needs linux-x64-kvm. VPS runners lack KVM, and the
+  # gate falls back to GitHub's ubuntu-24.04 when no KVM runner is available.
   # tests/module_loading_jobs_hosted.rs holds this.
   coverage-gate:
     needs: changes
@@ -502,7 +478,6 @@ jobs:
     name: coverage
     needs: [changes, coverage-gate]
     if: needs.changes.outputs.code == 'true'
-    # Loads kernel modules, so coverage-gate asks for a KVM runner.
     runs-on: ${{ needs.coverage-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -515,8 +490,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - name: Linux mounted-transfer oracle prerequisites
-        run: sudo apt-get update && sudo apt-get install -y util-linux e2fsprogs fdisk udev btrfs-progs zfsutils-linux && sudo modprobe zfs
+      - uses: ./.github/actions/zfs-guest
       # THE SAME ACKNOWLEDGEMENT AS THE `test` JOB, and it has to be
       # here rather than inherited: this job runs the suite too, under
       # llvm-cov, and it is not root either. Without it
@@ -529,7 +503,7 @@ jobs:
       # those functions out of the report (#443);
       # tests/ci_coverage_links_dead_code.rs says why and holds it here.
       - name: coverage (quiet, budgeted, fail under 90%)
-        shell: bash
+        shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
           bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
           bash scripts/core.sh test-floor coverage 488
@@ -538,6 +512,9 @@ jobs:
         env:
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           RUSTFLAGS: "-C link-dead-code"
+      - name: Destroy the ZFS guest
+        if: always() && env.FLTH_VM_PROFILE == 'zfs'
+        run: bash .github/actions/zfs-guest/destroy.sh
       - name: keep the coverage transcript and report
         if: always()
         uses: actions/upload-artifact@v4
@@ -623,7 +600,7 @@ jobs:
 
   ci-ok-gate:
     if: always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -648,7 +625,7 @@ jobs:
     # ask it for AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP -- it never runs the
     # suite, so it has no privilege gap to acknowledge.
     if: always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded

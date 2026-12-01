@@ -1,0 +1,34 @@
+name: Prepare the ZFS test guest
+description: Set up the pinned Linux harness and restore its Debian 13 box
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: antimatter-studios/fs-linux-test-harness
+        ref: v0.12.0
+        path: .zfs-harness
+        persist-credentials: false
+    - uses: ./.zfs-harness/.github/actions/install-virtiofsd
+    - name: KVM, QEMU and Vagrant
+      id: vm-host
+      shell: bash
+      env:
+        FLTH_VM_GUEST: debian-13
+      run: .zfs-harness/scripts/ci-setup-linux.sh
+    - uses: actions/cache/restore@v4
+      with:
+        path: ~/.vagrant.d/boxes
+        key: ${{ steps.vm-host.outputs.box-cache-key }}
+    - name: Configure the isolated guest
+      shell: bash
+      run: |
+        state="$(mktemp -d "$RUNNER_TEMP/core-zfs.XXXXXXXX")"
+        {
+          echo "FLTH_CACHE_DIR=$state/cache"
+          echo "FLTH_STATE_DIR=$state/state"
+          echo "FLTH_VM_PROFILE=zfs"
+          echo "FLTH_SHARED_MEMORY=2G"
+          echo "FLTH_SHARED_DISK=10G"
+          echo "FLTH_SHARED_CPUS=1"
+        } >> "$GITHUB_ENV"
