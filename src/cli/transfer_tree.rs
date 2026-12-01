@@ -806,11 +806,9 @@ pub(super) fn export_tree_recorded(
                         ("bytes", Json::from(copied.bytes)),
                         ("sha256", Json::from(copied.sha256_hex())),
                     ]);
-                    if links.preserve_links {
-                        files
-                            .entry(metadata.inode)
-                            .or_insert_with(|| (local.clone(), copied.clone()));
-                    }
+                    files
+                        .entry(metadata.inode)
+                        .or_insert_with(|| (local.clone(), copied.clone()));
                     completion = Some(copied);
                 }
                 TreeKind::Directory => {
