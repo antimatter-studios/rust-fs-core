@@ -609,9 +609,28 @@ fn an_empty_checked_local_source_is_persisted_and_published() {
 #[cfg(unix)]
 #[test]
 fn a_same_size_rewrite_with_restored_mtime_is_not_published() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::time::{Duration, Instant};
     changed_source("restored-mtime", |path| {
         let before = std::fs::metadata(path).unwrap();
+        let ctime = |metadata: &std::fs::Metadata| (metadata.ctime(), metadata.ctime_nsec());
+
+        // Wait for a later ctime tick on the same filesystem without touching the source.
+        let probe = local_source("restored-mtime-clock", None);
+        let clock = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&probe.path)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while ctime(&clock.metadata().unwrap()) <= ctime(&before) {
+            assert!(
+                Instant::now() < deadline,
+                "the filesystem did not expose a later change time within 3 seconds"
+            );
+            clock.write_all_at(b"y", 0).unwrap();
+            std::thread::yield_now();
+        }
+
         std::fs::write(path, vec![b'y'; 2 * CHUNK]).unwrap();
         std::fs::OpenOptions::new()
             .write(true)
@@ -623,8 +642,8 @@ fn a_same_size_rewrite_with_restored_mtime_is_not_published() {
         assert_eq!(before.len(), after.len());
         assert_eq!(before.modified().unwrap(), after.modified().unwrap());
         assert_ne!(
-            (before.ctime(), before.ctime_nsec()),
-            (after.ctime(), after.ctime_nsec()),
+            ctime(&before),
+            ctime(&after),
             "the host must expose the rewrite through change time"
         );
     });
