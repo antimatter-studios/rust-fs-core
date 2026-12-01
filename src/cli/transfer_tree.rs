@@ -472,6 +472,42 @@ pub fn export_tree_with_times(
     export_tree_with_progress(request, source, options, links, times, &mut progress)
 }
 
+// Keep enough of the progress prepass to avoid rereading small trees.
+const LISTING_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+struct ListingCache {
+    entries: HashMap<PathBuf, Vec<TreeEntry>>,
+    remaining: usize,
+}
+
+impl ListingCache {
+    fn new(budget: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            remaining: budget,
+        }
+    }
+
+    fn keep(&mut self, path: PathBuf, children: Vec<TreeEntry>) {
+        // Charge the owned allocations, plus space for the map entry and
+        // bucket slack. A single oversize listing is never retained.
+        let mut bytes = (2 * size_of::<(PathBuf, Vec<TreeEntry>)>())
+            .saturating_add(path.capacity())
+            .saturating_add(children.capacity().saturating_mul(size_of::<TreeEntry>()));
+        for child in &children {
+            bytes = bytes.saturating_add(child.name.capacity());
+        }
+        if let Some(remaining) = self.remaining.checked_sub(bytes) {
+            self.remaining = remaining;
+            self.entries.insert(path, children);
+        }
+    }
+
+    fn take(&mut self, path: &Path) -> Option<Vec<TreeEntry>> {
+        self.entries.remove(path)
+    }
+}
+
 // Enumerate metadata only, never content. A failed listing, cycle, depth bound
 // or counter overflow makes totals unknown; normal traversal reports the error.
 fn totals(
@@ -479,7 +515,7 @@ fn totals(
     root: &Path,
     metadata: TreeMetadata,
     max_depth: usize,
-    listings: &mut HashMap<PathBuf, Vec<TreeEntry>>,
+    listings: &mut ListingCache,
     cancellation: &Cancellation,
 ) -> Option<(u64, u64)> {
     let mut pending = vec![(root.to_path_buf(), metadata, 0usize)];
@@ -509,7 +545,7 @@ fn totals(
                         ));
                     }
                 }
-                listings.insert(path, children);
+                listings.keep(path, children);
             }
             TreeKind::Other => {}
         }
@@ -606,7 +642,7 @@ pub(super) fn export_tree_recorded(
     if metadata.kind == TreeKind::Directory && !options.recursive {
         return Err(CliError::usage("directory source requires --recursive"));
     }
-    let mut listings = HashMap::new();
+    let mut listings = ListingCache::new(LISTING_CACHE_BYTES);
     if progress.enabled() {
         let totals = totals(
             source,
@@ -770,9 +806,11 @@ pub(super) fn export_tree_recorded(
                         ("bytes", Json::from(copied.bytes)),
                         ("sha256", Json::from(copied.sha256_hex())),
                     ]);
-                    files
-                        .entry(metadata.inode)
-                        .or_insert_with(|| (local.clone(), copied.clone()));
+                    if links.preserve_links {
+                        files
+                            .entry(metadata.inode)
+                            .or_insert_with(|| (local.clone(), copied.clone()));
+                    }
                     completion = Some(copied);
                 }
                 TreeKind::Directory => {
@@ -790,7 +828,7 @@ pub(super) fn export_tree_recorded(
                     } else {
                         fs::create_dir(&local).map_err(|e| CliError::failed(e.to_string()))?;
                     }
-                    let children = match listings.remove(&path) {
+                    let children = match listings.take(&path) {
                         Some(children) => children,
                         None => source.read_dir(&path)?,
                     };
@@ -984,6 +1022,31 @@ pub(super) fn tree_exit_code(counts: &[u64], verified_skips: u64) -> u8 {
 mod exit_code_tests {
     use super::super::super::output::{EXIT_FAILED, EXIT_PARTIAL};
     use super::tree_exit_code;
+
+    #[test]
+    fn prepass_retains_only_listings_that_fit_the_budget() {
+        use super::{ListingCache, Path, PathBuf, TreeEntry, TreeKind, TreeMetadata};
+
+        let child = TreeEntry {
+            name: "child".into(),
+            metadata: TreeMetadata {
+                kind: TreeKind::File,
+                size: 1,
+                inode: 1,
+                accessed: None,
+                modified: None,
+            },
+        };
+        let mut cache = ListingCache::new(1024);
+        cache.keep(PathBuf::from("/first"), vec![child.clone()]);
+        cache.keep(PathBuf::from("/wide"), vec![child; 1024]);
+        for i in 0..1024 {
+            cache.keep(PathBuf::from(format!("/dir{i}")), Vec::new());
+        }
+        assert!(cache.entries.len() < 24);
+        assert!(cache.take(Path::new("/wide")).is_none());
+        assert_eq!(cache.take(Path::new("/first")).unwrap().len(), 1);
+    }
 
     #[test]
     fn a_tree_exits_by_what_it_published() {
