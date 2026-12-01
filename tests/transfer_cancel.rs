@@ -49,10 +49,30 @@ mod unix {
     use fs_core::cli::{output, CliError};
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    // Coverage instrumentation in a single-CPU guest can delay the child.
+    // The marker files order the handshake; this deadline only detects a hang.
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
+
+    fn wait_for_child_marker(mut child: Child, marker: &Path) -> Child {
+        let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+        while !marker.exists() {
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                let _ = child.kill();
+                let out = child.wait_with_output().unwrap();
+                panic!(
+                    "child exited or timed out waiting for {} after at most {HANDSHAKE_TIMEOUT:?}: {out:?}",
+                    marker.display()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child
+    }
 
     /// The child's root, and the signal it acknowledges as the first.
     struct Generated(PathBuf, Option<std::ffi::c_int>);
@@ -70,14 +90,14 @@ mod unix {
                     signal_hook::flag::register(first, Arc::clone(&seen)).unwrap();
                 }
                 fs::write(self.0.join("ready"), b"ready").unwrap();
-                let start = Instant::now();
+                let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
                 while !self.0.join("release").exists() {
                     if seen.load(SeqCst) {
                         fs::write(self.0.join("observed"), b"observed").unwrap();
                     }
                     assert!(
-                        start.elapsed() < Duration::from_secs(10),
-                        "parent never released the slow source"
+                        Instant::now() < deadline,
+                        "parent did not release the slow source within {HANDSHAKE_TIMEOUT:?}"
                     );
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -172,22 +192,14 @@ mod unix {
             }
             fs::write(&dest, b"old").unwrap();
         }
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture"])
             .env("TRANSFER_CANCEL_CHILD", &root)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let start = Instant::now();
-        while !root.join("ready").exists() {
-            if start.elapsed() > Duration::from_secs(10) || child.try_wait().unwrap().is_some() {
-                let _ = child.kill();
-                let out = child.wait_with_output().unwrap();
-                panic!("child never reached a chunk boundary: {out:?}");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let mut child = wait_for_child_marker(child, &root.join("ready"));
         let pid = child.id().to_string();
         let send = |sig: &str| {
             assert!(Command::new("kill")
@@ -208,16 +220,7 @@ mod unix {
             // Linux runs the later-dequeued handler first, or on another
             // thread. "First" is only defined once the child has seen it.
             send("-CONT");
-            let start = Instant::now();
-            while !root.join("observed").exists() {
-                if start.elapsed() > Duration::from_secs(10) || child.try_wait().unwrap().is_some()
-                {
-                    let _ = child.kill();
-                    let out = child.wait_with_output().unwrap();
-                    panic!("child never observed the first signal: {out:?}");
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            child = wait_for_child_marker(child, &root.join("observed"));
             send("-TERM");
         }
         fs::write(root.join("release"), b"go").unwrap();
