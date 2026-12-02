@@ -141,6 +141,10 @@ tests/
 
 The one required check is `ci-ok`, and it stands for every job — see
 `.github-guard`, which argues why at length. What holds that true is
+**`scripts/nosync-run.sh`** runs a cargo command whose test programs, and what they
+start, force nothing to the disk (Linux only). It is for test files that prove nothing
+about a save; the script says which those are and what a repository must keep.
+
 **`scripts/core.sh ci-gate`**, run by the `fmt` job: the gate workflow must run on
 `pull_request`, `ci-ok` must `needs:` every gating job and nothing that does
 not exist, it must carry `if: always()` rather than a narrowing of it (or,
