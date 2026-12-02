@@ -1,11 +1,32 @@
 //! The shared save counter, used from its own source so that this program needs no cargo
 //! feature. See `src/test_support/saves.rs`.
 
+#[cfg(any(
+    feature = "cli",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
 #[path = "../src/test_support/saves.rs"]
 pub mod shared;
 
+#[cfg(any(
+    feature = "cli",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
 pub use shared::Saves;
 
+#[cfg(any(
+    feature = "cli",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
 crate::count_saves!(crate::saves::shared);
 
 /// A test about a power cut, a crash or a torn write makes its saves.
