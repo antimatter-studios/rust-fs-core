@@ -513,7 +513,8 @@ measured while that tier still listed every test. That log without its 843
 per-test lines, with libtest's progress rows added, comes to 403 lines: a
 calculation, not a run.
 
-Exit **65** is a passing run that printed more than its budget.
+A passing run up to 10% over its budget warns. Exit **65** is one that printed
+more than that.
 `AM_FS_CORE_VERBOSE=1`, or `chore test -- --verbose`, streams a run as well as
 logging it and does **not** lift the budget. CI keeps `tmp/logs/` as an
 artifact, so the detail is always retrievable.

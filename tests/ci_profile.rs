@@ -80,7 +80,7 @@ fn debug_tier_budgets(text: &str) -> Vec<(u64, u64)> {
 
 /// `chore test:debug` accepts exactly what the CI debug tier accepts (#512).
 ///
-/// With a smaller local budget, a run that passes in CI exits 65 locally.
+/// With a smaller local budget, a run that passes in CI can exit 65 locally.
 #[test]
 fn the_local_debug_tier_has_the_budget_ci_has() {
     let local = debug_tier_budgets(&read_or_panic(&manifest_dir().join("chores.yml")));

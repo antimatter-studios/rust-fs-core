@@ -14,7 +14,9 @@
 # A successful run prints one verdict and keeps the full transcript in FILE,
 # and exits 0 even if that verdict could not be written. A failing run prints a
 # verdict naming the status, the log and its size, and returns the command's
-# own status. A successful command that breaches a budget prints a warning.
+# own status. A successful command that prints up to 10% more than a budget
+# prints a warning; one that prints more than that returns 65. Either message
+# names what was printed, the budget and the size above which it fails.
 # OUTPUT_BUDGET_VERBOSE=1 streams the transcript without lifting either budget.
 #
 # --tail N, or OUTPUT_BUDGET_FAIL_TAIL=N, prints the last N lines of the log
@@ -101,16 +103,27 @@ if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi
 
+# breach WHAT SIZE BUDGET: note a size over its budget, and whether it is more
+# than 10% over. Whole numbers, so that exactly 110% still warns, and a budget
+# below 10 has no room above it. 10# reads a leading zero as decimal.
 over=""
-[ "$MAX_LINES" -gt 0 ] && [ "$lines" -gt "$MAX_LINES" ] && \
-    over="$lines lines (budget $MAX_LINES)"
-if [ "$MAX_BYTES" -gt 0 ] && [ "$bytes" -gt "$MAX_BYTES" ]; then
-    [ -n "$over" ] && over="$over, "
-    over="$over$bytes bytes (budget $MAX_BYTES)"
-fi
+status=0
+breach() {
+    local what=$1 size=$2 budget=$3
+    [ "$budget" -gt 0 ] && [ "$size" -gt "$budget" ] || return 0
+    budget=$((10#$budget))
+    over="${over:+$over, }$size $what (budget $budget, fails above $((budget * 11 / 10)))"
+    [ $((size * 10)) -le $((budget * 11)) ] || status=65
+}
+breach lines "$lines" "$MAX_LINES"
+breach bytes "$bytes" "$MAX_BYTES"
 
 if [ -n "$over" ]; then
-    echo "output-budget: WARNING over budget: $LABEL printed $over" >&2
+    if [ "$status" -ne 0 ]; then
+        echo "output-budget: FAILED, more than 10% over budget: $LABEL passed, but printed $over" >&2
+    else
+        echo "output-budget: WARNING over budget: $LABEL printed $over" >&2
+    fi
     echo "             Quiet the run, or raise the measured budget deliberately — a" >&2
     echo "             raise carries the measurement that justifies it; the contract" >&2
     echo "             is docs/output-budget.md in rust-fs-core." >&2
@@ -119,6 +132,7 @@ if [ -n "$over" ]; then
         echo "--- last $TAIL lines of $LOG" >&2
         tail -n "$TAIL" "$LOG" >&2
     fi
+    [ "$status" -eq 0 ] || exit "$status"
 fi
 
 printf '%s: ok (%s lines, %s bytes) — %s\n' "$LABEL" "$lines" "$bytes" "$LOG"

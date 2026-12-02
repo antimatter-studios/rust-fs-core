@@ -30,8 +30,8 @@ chore_min_version: 0.6.0
 # QUIET TEST TIERS, WITH MEASURED BUDGETS AND EXECUTED-TEST FLOORS.
 #
 # Each tier keeps its complete transcript in tmp/logs/, prints one verdict on
-# success, prints the tail on failure, and exits 65 when a passing run exceeds
-# either budget. `chore test -- --verbose` or AM_FS_CORE_VERBOSE=1 streams the
+# success, prints the tail on failure, warns when a passing run exceeds either
+# budget, and exits 65 when it is more than 10% over. `chore test -- --verbose` or AM_FS_CORE_VERBOSE=1 streams the
 # transcript without lifting the budget.
 #
 # Measured from a clean Linux checkout on 2026-09-21. Debug produced 557 lines

@@ -93,27 +93,149 @@ fn a_pass_is_quiet_but_kept_and_names_its_log() {
     );
 }
 
-#[test]
-fn a_loud_pass_warns_and_succeeds() {
-    let log = log_path("loud.log");
-    let output = run(
-        &[
-            "--log",
-            &log,
-            "--max-lines",
-            "2",
-            "--label",
-            "loud",
-            "--",
-            "sh",
-            "-c",
-            "printf 'one\\ntwo\\nthree\\n'",
-        ],
-        false,
-    );
+/// Print `lines` lines of `width` bytes each, the newline included, under these budgets.
+fn print_under(name: &str, lines: u32, width: u32, budgets: &[&str]) -> Output {
+    let log = log_path(name);
+    let line = "x".repeat(width as usize - 1);
+    let program = format!("i=0; while [ $i -lt {lines} ]; do echo {line}; i=$((i + 1)); done");
+    let mut arguments = vec!["--log", &log, "--label", name];
+    arguments.extend_from_slice(budgets);
+    arguments.extend_from_slice(&["--", "sh", "-c", &program]);
+    run(&arguments, false)
+}
 
-    assert!(output.status.success(), "{}", printed(&output));
-    assert!(printed(&output).contains("3 lines (budget 2)"));
+/// Up to 10% over a budget warns, and more fails: the budget, the size printed, what the
+/// run ends with, and where the 10% line is. The arithmetic is in whole numbers: 10% of a
+/// budget below 10 is less than one, so one over it fails.
+const LINE: [(u32, u32, i32, u32); 14] = [
+    (100, 99, 0, 110),
+    (100, 100, 0, 110),
+    (100, 101, 0, 110),
+    (100, 110, 0, 110),
+    (100, 111, 65, 110),
+    (1, 1, 0, 1),
+    (1, 2, 65, 1),
+    (9, 9, 0, 9),
+    (9, 10, 65, 9),
+    (10, 11, 0, 11),
+    (10, 12, 65, 11),
+    (19, 20, 0, 20),
+    (19, 21, 65, 20),
+    (46, 51, 65, 50),
+];
+
+fn check_line(what: &str, output: &Output, budget: u32, printed_size: u32, ends: i32, line: u32) {
+    let case = format!("{printed_size} {what}, budget {budget}");
+    let terminal = printed(output);
+    assert_eq!(output.status.code(), Some(ends), "{case}: {terminal}");
+    let names = format!("{printed_size} {what} (budget {budget}, fails above {line})");
+    assert_eq!(
+        terminal.contains(&names),
+        printed_size > budget,
+        "{case}: {terminal}"
+    );
+    assert_eq!(
+        terminal.contains("output-budget: WARNING over budget"),
+        printed_size > budget && ends == 0,
+        "{case}: {terminal}"
+    );
+    assert_eq!(
+        terminal.contains("output-budget: FAILED, more than 10% over budget"),
+        ends != 0,
+        "{case}: {terminal}"
+    );
+    assert_eq!(terminal.contains(": ok ("), ends == 0, "{case}: {terminal}");
+    assert_eq!(
+        terminal.contains("docs/output-budget.md"),
+        printed_size > budget,
+        "{case}: {terminal}"
+    );
+}
+
+#[test]
+fn a_pass_up_to_ten_percent_over_its_line_budget_warns_and_more_fails() {
+    for (budget, lines, ends, line) in LINE {
+        let max = budget.to_string();
+        let output = print_under("line-budget", lines, 2, &["--max-lines", &max]);
+        check_line("lines", &output, budget, lines, ends, line);
+    }
+}
+
+#[test]
+fn a_pass_up_to_ten_percent_over_its_byte_budget_warns_and_more_fails() {
+    for (budget, bytes, ends, line) in LINE {
+        let max = budget.to_string();
+        let output = print_under("byte-budget", 1, bytes, &["--max-bytes", &max]);
+        check_line("bytes", &output, budget, bytes, ends, line);
+    }
+}
+
+/// Either budget fails the run alone, and the message names each one that was passed.
+#[test]
+fn one_budget_far_over_fails_a_run_whose_other_budget_holds() {
+    for (lines, max_lines, max_bytes, ends) in [
+        (20, "20", "40", 0),
+        (20, "19", "40", 0),
+        (20, "20", "38", 0),
+        (20, "19", "38", 0),
+        (20, "10", "40", 65),
+        (20, "20", "10", 65),
+        (20, "10", "38", 65),
+        (20, "19", "10", 65),
+        (20, "10", "0", 65),
+        (20, "0", "10", 65),
+        (20, "0", "0", 0),
+    ] {
+        let budgets = ["--max-lines", max_lines, "--max-bytes", max_bytes];
+        let output = print_under("both-budgets", lines, 2, &budgets);
+        let terminal = printed(&output);
+        let case = format!("budgets {max_lines} lines, {max_bytes} bytes: {terminal}");
+        assert_eq!(output.status.code(), Some(ends), "{case}");
+        for (size, what, max) in [(20, "lines", max_lines), (40, "bytes", max_bytes)] {
+            let max: u32 = max.parse().unwrap();
+            assert_eq!(
+                terminal.contains(&format!("{size} {what} (budget {max}, ")),
+                max != 0 && size > max,
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A budget written with a leading zero is a decimal number, as it was before.
+#[test]
+fn a_budget_with_a_leading_zero_is_decimal() {
+    for (lines, ends) in [(10, 0), (11, 0), (12, 65)] {
+        let output = print_under("leading-zero", lines, 2, &["--max-lines", "010"]);
+        assert_eq!(output.status.code(), Some(ends), "{}", printed(&output));
+    }
+}
+
+/// How much a failing command printed changes nothing about how it failed.
+#[test]
+fn a_failing_command_over_its_budget_keeps_its_own_status() {
+    for (lines, status) in [(10, 1), (11, 7), (12, 7), (100, 101), (100, 65)] {
+        let log = log_path("failing-loud.log");
+        let program =
+            format!("i=0; while [ $i -lt {lines} ]; do echo x; i=$((i + 1)); done; exit {status}");
+        let output = run(
+            &[
+                "--log",
+                &log,
+                "--max-lines",
+                "10",
+                "--",
+                "sh",
+                "-c",
+                &program,
+            ],
+            false,
+        );
+        let terminal = printed(&output);
+        assert_eq!(output.status.code(), Some(status), "{terminal}");
+        assert!(terminal.contains("FAILED (exit "), "{terminal}");
+        assert!(!terminal.contains("over budget"), "{terminal}");
+    }
 }
 
 #[test]
@@ -135,22 +257,8 @@ fn a_loud_pass_shows_the_requested_tail() {
         false,
     );
     let terminal = printed(&output);
-    assert!(output.status.success(), "{terminal}");
-    assert!(
-        terminal.contains("output-budget: WARNING over budget"),
-        "{terminal}"
-    );
+    assert_eq!(output.status.code(), Some(65), "{terminal}");
     assert!(terminal.contains("last"), "{terminal}");
-}
-
-#[test]
-fn a_byte_budget_warns_and_succeeds() {
-    let log = log_path("bytes.log");
-    let output = run(
-        &["--log", &log, "--max-bytes", "4", "--", "echo", "12345678"],
-        false,
-    );
-    assert!(output.status.success(), "{}", printed(&output));
 }
 
 /// AN OVER-BUDGET VERDICT SAYS WHERE THE RULE IS.
@@ -182,8 +290,7 @@ fn a_loud_pass_names_the_contract_it_breached() {
     );
     let terminal = printed(&output);
 
-    assert!(output.status.success(), "{terminal}");
-    assert!(terminal.contains("output-budget: WARNING over budget"));
+    assert_eq!(output.status.code(), Some(65), "{terminal}");
     assert!(
         terminal.contains("docs/output-budget.md"),
         "the over-budget verdict did not say where the contract is: {terminal}"
@@ -385,7 +492,7 @@ fn verbose_streams_without_lifting_the_budget() {
         true,
     );
 
-    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(output.status.code(), Some(65), "{}", printed(&output));
     assert!(String::from_utf8_lossy(&output.stdout).contains("one"));
 }
 
