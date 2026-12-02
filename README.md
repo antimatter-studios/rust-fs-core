@@ -25,6 +25,11 @@ driver and disk-image reader plugs into.
 - `SliceReader` / `OwnedSlice` / `OwnedRwSlice` — a sub-range of a device
   presented as a device, for partition walkers and container readers
 - `BlockReadStreamer` — `std::io::Read + Seek` over any `BlockRead`
+- `test_support::FileVolume` — behind the `test-support` cargo feature: a
+  sparse image file in the temporary directory, removed on drop, opened as a
+  `FileDevice`. Snapshots are sparse copies on disk and comparisons read a
+  mebibyte at a time, so the family's tests keep disk images on disk rather
+  than in memory
 - A unified `Error` type with a `Custom(String)` escape hatch so each
   driver can lift its own internal errors to the trait boundary
 - `layers` — behind the `layers` cargo feature: the three API layers every
@@ -126,6 +131,7 @@ src/
   slice.rs            SliceReader / OwnedSlice / OwnedRwSlice
   readonly.rs         ReadOnlyDevice (rejects writes whatever the inner type allows)
   stream.rs           BlockReadStreamer (std::io::Read + Seek over a BlockRead)
+  test_support.rs     FileVolume, a sparse image file for tests (feature `test-support`)
   ffi.rs              the C ABI — FsCoreDevice, FsCoreCallbackCfg
   layers.rs           the three driver API layers (feature `layers`), and in layers/:
                       volume, primitive, file, salvage (+ plan), conformance (+ salvage)
