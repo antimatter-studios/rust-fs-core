@@ -140,6 +140,22 @@ if [ "$(id -u)" != 0 ]; then
 fi
 mkdir "$t/tests/folder.rs"
 lists 'folder\n' 'proof\n'; refuses "a folder in place of a file"
+lists '  gone\n' 'proof\n'; refuses "an indented file that is not there"
+lists 'plain\n' '\tgone\n'; refuses "an indented durability file that is not there"
+lists 'plain\n  plain\n' 'proof\n'; refuses "a file listed twice, once indented"
+lists '  plain\n' '\tplain\n'; refuses "an indented file in both lists"
+lists 'plain\n' 'proof\n  plain\n'; refuses "a file in both lists, indented in one"
+lists '  plain\n\tnamed crash=1\n' '  proof\n'; passes "indented names are read"
+lists '# why\n\n  # and why\nplain # this one\n' 'proof\n'; passes "comments and blank lines are no names"
+lists '# only a comment\n' 'proof\n'; refuses "a list of comments only"
+lists ' \n\r\n' 'proof\n'; refuses "a list of blank lines only"
+mkdir "$t/tests/sub"; cp "$t/tests/plain.rs" "$t/tests/sub/plain.rs"
+for name in ./plain sub/plain ../tests/plain plain.rs "$t/tests/plain" 'pl*' -plain; do
+    lists "$name\\n" 'proof\n'; refuses "a name that is not bare: $name"
+    lists 'named crash=1\n' "$name\\n"; refuses "a durability name that is not bare: $name"
+done
+lists './proof sync=1 power=1\n' 'proof\n'; refuses "a file in both lists under another spelling"
+lists 'plain\n' './plain\n'; refuses "a durability file under another spelling"
 lists 'plain\nplain\n' 'proof\n'; refuses "a file listed twice"
 for w in fsync fdatasync syncfs sync_data sync_range durable durability "power cut" "power failure" crash crashed torn journal; do
     echo "fn x() {} // $w" >"$t/tests/w.rs"; lists 'w\n' 'proof\n'; says >/dev/null && fail "the word is not noticed: $w"
