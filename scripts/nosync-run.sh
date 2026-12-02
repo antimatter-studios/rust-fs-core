@@ -11,6 +11,10 @@
 # and found to be of the first kind, runs those through this, runs everything else as it
 # is, and has a test that holds the split.
 #
+# A save's own errors are hidden too: a full or failing disk is not reported by it.
+# nosync-check.sh holds a repository's two lists: the files that run through this, and
+# the files that prove saves, which must not.
+#
 # Linux only. cargo and the compiler are not touched: the library is loaded by cargo's
 # own runner setting, into the programs cargo runs. It is built here, from source, with
 # the compiler the tests use, so nothing is installed. A statically linked program keeps

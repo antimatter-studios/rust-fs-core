@@ -47,8 +47,10 @@ fn main() {
         assert_eq!(pipe(fds.as_mut_ptr()), 0);
         let w = fds[1];
         let said = [
-            fsync(w), fdatasync(w), sync_file_range(w, 0, 1, 2), msync(1 as *mut c_void, 1, 4),
+            fsync(w), fdatasync(w), sync_file_range(w, 0, 1, 2),
             fsync(987), fdatasync(987), syncfs(987), sync_file_range(987, 0, 1, 2),
+            sync_file_range(w, 0, 1, 8), sync_file_range(w, -1, 1, 2), sync_file_range(w, 0, -1, 2),
+            sync_file_range(w, i64::MAX, 2, 2), msync(1 as *mut c_void, 1, 4),
         ];
         println!("{said:?}");
     }
@@ -64,14 +66,15 @@ echo "cargo itself: $("$PROBE")"
 exit 7
 P
 chmod +x "$tmp/cargo"
-real='[-1, -1, -1, -1, -1, -1, -1, -1]'
+real='[-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]'
 [ "$("$tmp/probe")" = "$real" ] && ok "without it the kernel refuses each call" || fail "the probe proves nothing here: $("$tmp/probe")"
-none='[0, 0, 0, 0, -1, -1, -1, -1]'
+none='[0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1]'
 got="$(PROBE="$tmp/probe" CARGO_TARGET_DIR="$tmp/target" "$RUN" "$tmp/cargo" 2>"$tmp/err")"
 code=$?
 want="program: $none
 started by it: $none
 cargo itself: $real"
+grep -q "errors are hidden" "$REPO/scripts/nosync.rs" && grep -q "errors are hidden" "$RUN" && ok "both files say that a save's own errors are hidden" || fail "a hidden error is not said"
 [ "$got" = "$want" ] && ok "a test program and what it starts force nothing, and cargo is untouched" || fail "got: $got $(tail -1 "$tmp/err")"
 [ "$code" = 7 ] && ok "its exit status is the command's" || fail "exit $code"
 PROBE="$tmp/probe" CARGO_TARGET_DIR="$tmp/target" LD_PRELOAD='' "$RUN" "$tmp/cargo" >/dev/null 2>&1
@@ -84,5 +87,33 @@ P
 chmod +x "$tmp/keep"
 h="CARGO_TARGET_$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')_RUNNER"
 if env "$h=qemu" CARGO_TARGET_DIR="$tmp/target" "$RUN" "$tmp/keep" >/dev/null 2>&1; then fail "it replaces a runner that was set"; else ok "a runner that is set already is an error, not replaced"; fi
+
+# nosync-check.sh: a repository's two lists.
+CHECK="$REPO/scripts/nosync-check.sh"
+[ -x "$CHECK" ] || fail "no scripts/nosync-check.sh"
+t="$tmp/repo"; mkdir -p "$t/tests"
+echo 'fn a() { assert!(true); }' >"$t/tests/plain.rs"
+echo 'fn b() { /* not a crash */ }' >"$t/tests/named.rs"
+echo 'fn c() { f.sync_all(); } // after a power cut' >"$t/tests/proof.rs"
+says() { "$CHECK" "$t/quiet" "$t/durable" "$t/tests" 2>&1; }
+lists() { printf "$1" >"$t/quiet"; printf "$2" >"$t/durable"; }
+passes() { if says >/dev/null; then ok "$1"; else fail "$1: $(says | tail -1)"; fi; }
+refuses() { if says >/dev/null; then fail "not refused: $1"; else ok "refused: $1"; fi; }
+lists 'plain\n' 'proof\n'; passes "a file that mentions nothing is accepted"
+lists 'plain\nnamed crash=1\n' 'proof\n'; passes "a mention that was read and counted is accepted"
+lists 'plain\nnamed\n' 'proof\n'; refuses "a mention nobody counted"
+lists 'named crash=2\n' 'proof\n'; refuses "a wrong count"
+lists 'plain crash=1\n' 'proof\n'; refuses "a count of what is not there"
+lists 'proof\n' 'proof\n'; refuses "a file in both lists"
+lists 'proof sync=1 power=1\n' 'plain\n'; refuses "a file that saves, whatever was counted"
+lists 'plain\n' ''; refuses "no durability list"
+lists '' 'proof\n'; refuses "no list of quiet files"
+lists 'gone\n' 'proof\n'; refuses "a file that is not there"
+lists 'plain\n' 'gone\n'; refuses "a durability file that is not there"
+lists 'plain\nplain\n' 'proof\n'; refuses "a file listed twice"
+for w in fsync fdatasync syncfs sync_data sync_range durable durability "power cut" "power failure" crash crashed torn journal; do
+    echo "fn x() {} // $w" >"$t/tests/w.rs"; lists 'w\n' 'proof\n'; says >/dev/null && fail "the word is not noticed: $w"
+done
+ok "each word about saves, crashes and power cuts is noticed"
 
 [ "$fails" -eq 0 ] || { echo "$fails failed" >&2; exit 1; }
