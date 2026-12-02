@@ -134,6 +134,8 @@ src/
                       volume, primitive, file, salvage (+ plan), conformance (+ salvage)
   cli.rs              the tools' shared plumbing (feature `cli`), and in cli/:
                       dispatch, version, doctor, output, docs, family, transfer
+  test_support.rs     driver test helpers (feature `test-support`)
+  test_support/saves.rs  folder-scoped counter for forced saves
 tests/
   cache.rs            CachingDevice + interop tests
 .github/actions/
