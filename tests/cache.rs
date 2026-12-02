@@ -6,7 +6,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-mod common;
+use crate::common;
 
 fn tmp_image(bytes: &[u8]) -> String {
     static COUNTER: AtomicU32 = AtomicU32::new(0);

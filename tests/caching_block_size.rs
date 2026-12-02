@@ -17,7 +17,7 @@ use fs_core::CachingDevice;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 
 fn backing() -> Arc<common::Bytes> {
     Arc::new(common::Bytes((0..4096u32).map(|i| i as u8).collect()))

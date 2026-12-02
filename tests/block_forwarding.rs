@@ -3,7 +3,7 @@
 use fs_core::{BlockDevice, BlockRead, Error, Result};
 use std::sync::{Arc, Mutex};
 
-mod common;
+use crate::common;
 
 struct Tracker {
     bytes: Mutex<Vec<u8>>,

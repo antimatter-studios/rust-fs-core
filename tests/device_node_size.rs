@@ -89,13 +89,9 @@ fn a_device_whose_size_cannot_be_measured_refuses_to_open() {
 // ---------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-#[path = "support/hdiutil_attachment.rs"]
-mod hdiutil_attachment;
-
-#[cfg(target_os = "macos")]
 mod macos {
-    use super::hdiutil_attachment::OwnedImage;
     use super::*;
+    use crate::support::hdiutil_attachment::OwnedImage;
     use fs_core::BlockDevice;
     use std::path::PathBuf;
     use std::process::Command;
@@ -389,7 +385,7 @@ mod linux {
                 "the Linux device-size probe's SUCCESS path was NOT exercised: \
                  losetup needs CAP_SYS_ADMIN, which this process does not have \
                  (as root with capabilities dropped, or not as root). Run the suite \
-                 with it (`cargo test --test device_node_size` as root) to cover it, \
+                 with it (`cargo test --test main -- device_node_size::` as root) to cover it, \
                  or set AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 to accept the gap. \
                  Note the FAILURE path of the same probe IS covered here \
                  unprivileged, by a_device_whose_size_cannot_be_measured_refuses_to_open."

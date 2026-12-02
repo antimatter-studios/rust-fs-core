@@ -24,7 +24,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 
 fn tmp_image(bytes: &[u8]) -> String {
     static C: AtomicU32 = AtomicU32::new(0);

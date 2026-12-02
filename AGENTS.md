@@ -296,6 +296,11 @@ chore staticlib       # libfs_core.a + include/fs_core.h into dist/
 chore artifact        # print the absolute path of dist/ — a DIRECTORY, not a file
 ```
 
+The integration tests run together in `tests/main.rs`. To run one suite,
+use its module prefix, for example `cargo test --test main --features cli --
+transfer_tree::`. The static-library chore runs the header contract on its
+own as `header_names_the_built_library`.
+
 Two environment variables are part of the contract rather than conveniences:
 
 - **`EXPECT_OVERFLOW_CHECKS=1`** tells the runtime probe in `src/lib.rs` that
@@ -331,7 +336,7 @@ marking its own homework:
 
 - `cargo llvm-cov --fail-under-lines 90` in the `coverage` job.
 - An **executed-test floor of 488** on every tier (`scripts/core.sh test-floor`),
-  with per-target transfer floors on top (`scripts/transfer-floors.sh`). A
+  with per-module transfer floors on top (`scripts/transfer-floors.sh`). A
   suite that silently stops running a material part of itself otherwise reports
   exactly the same green as one that passes.
 

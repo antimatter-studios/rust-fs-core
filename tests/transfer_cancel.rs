@@ -1,7 +1,5 @@
 //! Real child processes and the kernel's signals grade cancellation and cleanup.
 #![cfg(feature = "cli")]
-#[path = "support/bounded.rs"]
-mod bounded;
 
 use fs_core::cli::transfer::{self, Destination, FileSource};
 use fs_core::cli::CliError;
@@ -32,7 +30,10 @@ fn ordinary_exports_keep_the_existing_api() {
             panic!("SIGTERM was ignored after a successful export");
         }
         let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "ordinary_exports_keep_the_existing_api"])
+            .args([
+                "--exact",
+                "transfer_cancel::ordinary_exports_keep_the_existing_api",
+            ])
             .env("TRANSFER_CANCEL_IDLE", "1")
             .output()
             .unwrap();

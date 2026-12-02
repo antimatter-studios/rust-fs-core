@@ -11,9 +11,6 @@
 
 #![cfg(feature = "cli")]
 
-#[path = "support/bounded.rs"]
-mod bounded;
-
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

@@ -16,7 +16,7 @@ use fs_core::CachingDevice;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 
 /// A device holding 64 real bytes whose *reported* size is whatever was
 /// last stored in the atomic.

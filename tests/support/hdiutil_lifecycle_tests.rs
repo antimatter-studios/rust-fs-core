@@ -1,6 +1,6 @@
 mod lifecycle {
     use super::attach;
-    use crate::hdiutil_attachment::{detach_while_owned, hdiutil_info, listing_evidence, Teardown};
+    use crate::support::hdiutil_attachment::{detach_while_owned, hdiutil_info, listing_evidence, Teardown};
     use std::cell::RefCell;
     use std::fs::{self, File};
     use std::io;
@@ -9,8 +9,8 @@ mod lifecycle {
     use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    const CHILD_TEST: &str = "macos::lifecycle::attachment_child";
-    const FAILING_PROBE_TEST: &str = "macos::lifecycle::a_failing_probe_prints_its_childs_log";
+    const CHILD_TEST: &str = "device_node_size::macos::lifecycle::attachment_child";
+    const FAILING_PROBE_TEST: &str = "device_node_size::macos::lifecycle::a_failing_probe_prints_its_childs_log";
     const FAILING_PROBE_ROOT: &str = "FS_CORE_ATTACH_FAILING_PROBE_ROOT";
 
     fn own_info(image: &Path) -> Option<String> {

@@ -1,7 +1,5 @@
 //! Extended-attribute exports checked with independent host attribute tools.
 #![cfg(feature = "cli")]
-#[path = "support/bounded.rs"]
-mod bounded;
 
 use fs_core::cli::clap::Command;
 use fs_core::cli::transfer::{

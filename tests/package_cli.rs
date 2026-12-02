@@ -22,9 +22,6 @@
 
 #![cfg(unix)]
 
-#[path = "support/bounded.rs"]
-mod bounded;
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

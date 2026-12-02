@@ -4,7 +4,7 @@
 use fs_core::{BlockDevice, BlockRead, Error, OwnedRwSlice, OwnedSlice, Result, SliceReader};
 use std::sync::{Arc, Mutex};
 
-mod common;
+use crate::common;
 
 struct Bytes {
     storage: Mutex<Vec<u8>>,

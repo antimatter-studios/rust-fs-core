@@ -1,9 +1,6 @@
 //! Durable records use Python's JSON reader as an independent serialization oracle.
 #![cfg(feature = "cli")]
 
-#[path = "support/bounded.rs"]
-mod bounded;
-
 use fs_core::cli::transfer::manifest::{
     Identity, LocalIdentity, Manifest, ManifestEntry, ManifestRead, ResumeDecision, Timestamp,
 };
@@ -13,8 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 #[cfg(unix)]
-#[path = "support/fork_holder.rs"]
-mod fork_holder;
+use crate::support::fork_holder;
 
 #[cfg(unix)]
 #[test]
@@ -1842,7 +1838,7 @@ fn recursive_resume_revalidates_driver_identity_after_digesting() {
 fn recursive_resume_cancellation_during_digest_keeps_destinations_and_pending_items() {
     use fs_core::cli::Json;
     const CHILD: &str = "CORE_RECURSIVE_RESUME_CANCEL";
-    let name = "recursive_resume_cancellation_during_digest_keeps_destinations_and_pending_items";
+    let name = "transfer_manifest::recursive_resume_cancellation_during_digest_keeps_destinations_and_pending_items";
     if std::env::var_os(CHILD).is_none() {
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture"])

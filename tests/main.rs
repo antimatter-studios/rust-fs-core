@@ -1,0 +1,61 @@
+//! Integration suites share one libtest process. See Cargo.toml for the
+//! targets that run in their own processes.
+
+mod block_forwarding;
+mod bounded_reads;
+mod branch_reap;
+mod cache;
+mod caching_block_size;
+mod caching_concurrent_miss;
+mod caching_cross_block;
+mod caching_lru;
+mod caching_size_change;
+mod caching_wild_offset;
+mod caching_write_race;
+mod callback_device;
+mod ci_acknowledges_the_privilege_gap;
+mod ci_coverage_links_dead_code;
+mod ci_profile;
+mod cli;
+mod cli_feature_is_opt_in;
+mod composition_stacks;
+mod device_growth;
+mod device_node_size;
+mod doc_examples_are_checked;
+mod error;
+mod family_scripts;
+mod ffi_slice;
+mod file_device_edge_cases;
+mod image_create;
+mod image_detach;
+mod layers;
+mod module_loading_jobs_hosted;
+mod outofbounds_constructors;
+mod output_budget;
+mod package_cli;
+mod readme_documents_public_modules;
+mod readonly_wrapper;
+mod release_attestation;
+mod release_cli_workflow;
+mod shared_double_bounds;
+mod size_stability_contract;
+mod slice_rw;
+mod stream_integration;
+mod transfer_alias;
+mod transfer_alias_edges;
+mod transfer_cancel;
+mod transfer_exclusive;
+mod transfer_export;
+mod transfer_import;
+mod transfer_import_tree;
+mod transfer_manifest;
+mod transfer_progress;
+mod transfer_sparse;
+mod transfer_sparse_commands;
+mod transfer_tree;
+mod transfer_xattr;
+
+#[path = "support/bounded.rs"]
+mod bounded;
+mod common;
+mod support;

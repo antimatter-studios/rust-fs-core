@@ -1,7 +1,5 @@
 //! Host allocation and host SHA-256 independently grade sparse transfers.
 #![cfg(feature = "cli")]
-#[path = "support/bounded.rs"]
-mod bounded;
 
 use fs_core::cli::clap::Command;
 use fs_core::cli::transfer::{

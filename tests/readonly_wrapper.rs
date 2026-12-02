@@ -4,7 +4,7 @@
 use fs_core::{BlockDevice, BlockRead, Error, ReadOnlyDevice, Result};
 use std::sync::{Arc, Mutex};
 
-mod common;
+use crate::common;
 
 struct WritableBytes {
     bytes: Mutex<Vec<u8>>,

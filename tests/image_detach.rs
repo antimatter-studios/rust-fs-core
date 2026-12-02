@@ -2,8 +2,7 @@
 //! The stand-ins print the stderr the real tool prints, so the retry rule is
 //! exercised without attaching anything to the host.
 #![cfg(unix)]
-#[path = "support/image_detach.rs"]
-mod image_detach;
+use crate::support::image_detach;
 
 use image_detach::AttachedImage;
 use std::panic::{self, AssertUnwindSafe};
