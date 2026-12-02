@@ -25,6 +25,9 @@ driver and disk-image reader plugs into.
 - `SliceReader` / `OwnedSlice` / `OwnedRwSlice` — a sub-range of a device
   presented as a device, for partition walkers and container readers
 - `BlockReadStreamer` — `std::io::Read + Seek` over any `BlockRead`
+- `test_support::saves` — behind the `test-support` cargo feature:
+  `count_saves!()` in a test program and `Saves` in a test record forced saves
+  in that test's own folder on Linux. All other saves run as usual.
 - A unified `Error` type with a `Custom(String)` escape hatch so each
   driver can lift its own internal errors to the trait boundary
 - `layers` — behind the `layers` cargo feature: the three API layers every

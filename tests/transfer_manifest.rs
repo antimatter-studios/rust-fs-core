@@ -417,6 +417,32 @@ fn only_verified_completions_are_appended_and_reopened_in_order() {
     assert_eq!(read.entries, [entry(), second]);
     assert!(!read.torn_tail);
 }
+/// What the manifest promises is saved: the new file and its name, each record, and a
+/// repaired end.
+#[test]
+fn a_manifest_asks_for_every_save_it_promises() {
+    let file = scratch("saves");
+    let saves = crate::saves::Saves::in_folder(file.parent().unwrap());
+    let name = ["manifest.jsonl"];
+    let (mut manifest, _) = Manifest::open(&file).unwrap();
+    saves.expect(&["manifest.jsonl", ""]);
+    for _ in 0..3 {
+        assert!(manifest.append(&entry(), true).unwrap());
+        saves.expect(&name);
+    }
+    assert!(!manifest.append(&entry(), false).unwrap());
+    saves.expect::<&str>(&[]);
+    drop(manifest);
+    OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(b"{\"torn")
+        .unwrap();
+    let (_, read) = Manifest::open(&file).unwrap();
+    assert!(read.torn_tail);
+    saves.expect(&name);
+}
 #[test]
 fn identity_and_digest_fields_are_read_by_an_independent_json_parser() {
     let file = scratch("json");

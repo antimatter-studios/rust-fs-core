@@ -204,6 +204,20 @@ fn digest_matches_the_platform_sha256_tool_across_chunk_boundaries() {
 }
 
 #[test]
+fn a_published_file_and_its_name_are_asked_to_be_saved() {
+    let dir = scratch("saves");
+    let saves = crate::saves::Saves::in_folder(&dir);
+    for replace in [false, true] {
+        transfer::export_file(
+            &mut Source::new(pattern(100)),
+            file(&dir.join("out"), replace),
+        )
+        .unwrap_or_else(|e| panic!("export: {}", e.message));
+        saves.expect(&[".out.#-#.partial", ""]);
+    }
+}
+
+#[test]
 fn digest_of_abc_is_the_published_test_vector() {
     // FIPS 180-2, appendix B.1: the one-block message "abc".
     let mut out = Vec::new();

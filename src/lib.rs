@@ -30,6 +30,8 @@ pub mod layers;
 pub mod readonly;
 pub mod slice;
 pub mod stream;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use block::{BlockDevice, BlockRead};
 pub use caching_device::CachingDevice;

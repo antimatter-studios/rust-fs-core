@@ -1221,6 +1221,18 @@ mod links {
     }
 
     #[test]
+    fn the_folder_of_a_copied_link_is_asked_to_be_saved() {
+        let (root, src, dest) = scratch("links-saves");
+        symlink("missing", src.join("symbolic")).unwrap();
+        let saves = crate::saves::Saves::in_folder(&root);
+        let out = export(&mut source(&src), &dest, false);
+        assert_eq!(out.code, 0, "{:?}", out.report);
+        saves.expect(&["dest"]);
+        drop(saves);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn replace_publishes_both_link_types_over_existing_regular_files() {
         let (root, src, dest) = scratch("links-replace");
         hard_links(&src);

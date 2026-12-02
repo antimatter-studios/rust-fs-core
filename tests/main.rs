@@ -37,6 +37,7 @@ mod readme_documents_public_modules;
 mod readonly_wrapper;
 mod release_attestation;
 mod release_cli_workflow;
+mod saves;
 mod shared_double_bounds;
 mod size_stability_contract;
 mod slice_rw;
