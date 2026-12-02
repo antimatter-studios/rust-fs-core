@@ -237,7 +237,7 @@ fn make_sparse(file: &File) {
         fn DeviceIoControl(
             device: *mut c_void,
             code: u32,
-            input: *const c_void,
+            input: *mut c_void,
             input_len: u32,
             output: *mut c_void,
             output_len: u32,
@@ -252,7 +252,7 @@ fn make_sparse(file: &File) {
         DeviceIoControl(
             file.as_raw_handle(),
             FSCTL_SET_SPARSE,
-            std::ptr::null(),
+            std::ptr::null_mut(),
             0,
             std::ptr::null_mut(),
             0,
