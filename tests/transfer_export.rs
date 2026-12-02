@@ -215,6 +215,8 @@ fn a_published_file_and_its_name_are_asked_to_be_saved() {
         .unwrap_or_else(|e| panic!("export: {}", e.message));
         saves.expect(&[".out.#-#.partial", ""]);
     }
+    drop(saves);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
