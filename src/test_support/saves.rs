@@ -121,6 +121,8 @@ impl Saves {
     /// a temporary name differs from run to run, so digits in a name that ends in
     /// `.partial` are read as one `#`.
     ///
+    /// Join the threads that save before the last check.
+    ///
     /// # Panics
     ///
     /// When it was anything else. Checks nothing where saves are not counted.
@@ -135,10 +137,13 @@ impl Saves {
 
     /// Stop counting, and what was asked for since the last check.
     fn close(&self) -> Vec<PathBuf> {
-        let left = self.take();
-        folders().retain(|f| f.path != self.folder);
+        // One lock for both: a save in between would be noted where nobody looks.
+        let mut all = folders();
+        let mine = all.iter().position(|f| f.path == self.folder);
+        let left = mine.map(|at| all.swap_remove(at).asked);
+        drop(all);
         COUNTED.fetch_sub(1, Ordering::SeqCst);
-        left
+        left.unwrap_or_default()
     }
 
     /// What was asked to be saved since the start or the last check, in order.
@@ -194,8 +199,13 @@ pub use real::save;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod real {
-    use super::{folders, Ordering, Path, COUNTED};
-    use std::ffi::{c_char, c_int, c_void, CStr};
+    use super::{folders, Ordering, PathBuf, COUNTED};
+    use std::ffi::{c_char, c_int, c_void, CStr, OsStr};
+    use std::fs::{File, Metadata};
+    use std::mem::ManuallyDrop;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
 
     extern "C" {
         fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
@@ -216,19 +226,29 @@ mod real {
         real()
     }
 
-    /// Whether `fd` is open on something in a counted folder; then it is noted.
+    /// Whether `fd` is open on something in a counted folder; then it is noted. Only what
+    /// the real call would save: not a descriptor that is not open, one opened for its
+    /// name alone, or a pipe.
     fn noted(fd: c_int) -> bool {
-        const F_GETFD: c_int = 1;
-        // SAFETY: F_GETFD only reads the descriptor's flags, and fails on one not open.
-        if unsafe { fcntl(fd, F_GETFD) } < 0 {
+        const F_GETFL: c_int = 3;
+        const O_PATH: c_int = 0o10000000;
+        // SAFETY: F_GETFL only reads the descriptor's flags, and fails on one not open.
+        let flags = unsafe { fcntl(fd, F_GETFL) };
+        if flags < 0 || flags & O_PATH != 0 {
             return false;
         }
-        let Ok(path) = std::fs::read_link(format!("/proc/self/fd/{fd}")) else {
+        // SAFETY: `fd` is open, and it is not closed here: the file is not dropped.
+        let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+        let (Ok(open), Ok(path)) = (
+            file.metadata(),
+            std::fs::read_link(format!("/proc/self/fd/{fd}")),
+        ) else {
             return false;
         };
-        let text = path.to_string_lossy();
-        // The kernel's mark for a name that is gone.
-        let path = Path::new(text.strip_suffix(" (deleted)").unwrap_or(&text));
+        if !open.is_file() && !open.is_dir() {
+            return false;
+        }
+        let path = without_mark(path, &open);
         for folder in folders().iter_mut() {
             if let Ok(name) = path.strip_prefix(&folder.path) {
                 folder.asked.push(name.to_path_buf());
@@ -236,6 +256,20 @@ mod real {
             }
         }
         false
+    }
+
+    /// `path`, as the kernel gives it for the open file `open`, without the mark it puts
+    /// behind a name that is gone. A name can end like that mark: then the file is there.
+    fn without_mark(path: PathBuf, open: &Metadata) -> PathBuf {
+        let Some(name) = path.as_os_str().as_bytes().strip_suffix(b" (deleted)") else {
+            return path;
+        };
+        let there = std::fs::symlink_metadata(&path)
+            .is_ok_and(|found| (found.dev(), found.ino()) == (open.dev(), open.ino()));
+        if there {
+            return path;
+        }
+        PathBuf::from(OsStr::from_bytes(name))
     }
 
     /// The function this program's own one hides: the C library's, or that of a library
