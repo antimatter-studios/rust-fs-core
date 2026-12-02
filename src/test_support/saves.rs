@@ -133,6 +133,14 @@ impl Saves {
         }
     }
 
+    /// Stop counting, and what was asked for since the last check.
+    fn close(&self) -> Vec<PathBuf> {
+        let left = self.take();
+        folders().retain(|f| f.path != self.folder);
+        COUNTED.fetch_sub(1, Ordering::SeqCst);
+        left
+    }
+
     /// What was asked to be saved since the start or the last check, in order.
     fn take(&self) -> Vec<PathBuf> {
         let mut all = folders();
@@ -144,9 +152,7 @@ impl Saves {
 
 impl Drop for Saves {
     fn drop(&mut self) {
-        let left = self.take();
-        folders().retain(|f| f.path != self.folder);
-        COUNTED.fetch_sub(1, Ordering::SeqCst);
+        let left = self.close();
         // A second panic while the first unwinds would abort the whole program.
         if !std::thread::panicking() {
             assert!(left.is_empty(), "saves nobody expected: {left:?}");
@@ -199,10 +205,15 @@ mod real {
     /// For [`count_saves!`](crate::count_saves): a save of `fd` by the function `name`.
     #[doc(hidden)]
     pub fn save(name: &CStr, fd: c_int) -> c_int {
+        save_or(fd, || next(name)(fd))
+    }
+
+    /// Note a save of `fd`, or make it with `real`.
+    pub(super) fn save_or(fd: c_int, real: impl FnOnce() -> c_int) -> c_int {
         if COUNTED.load(Ordering::SeqCst) > 0 && noted(fd) {
             return 0;
         }
-        next(name)(fd)
+        real()
     }
 
     /// Whether `fd` is open on something in a counted folder; then it is noted.
@@ -237,6 +248,162 @@ mod real {
             let found = dlsym(RTLD_NEXT, name.as_ptr());
             assert!(!found.is_null(), "no {name:?} after this program's own");
             std::mem::transmute::<*mut c_void, extern "C" fn(c_int) -> c_int>(found)
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod tests {
+    use super::real::save_or;
+    use super::{Folder, Ordering, Saves, COUNTED};
+    use std::ffi::{c_int, OsStr};
+    use std::fs::{File, OpenOptions};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    const REAL: c_int = 77;
+
+    /// A folder of its own, and a counted one in it.
+    struct Place {
+        root: PathBuf,
+        counted: PathBuf,
+    }
+
+    impl Place {
+        fn new(name: &str) -> Place {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::SeqCst);
+            let root = std::env::temp_dir();
+            let root = root.join(format!("core-saves-unit-{name}-{}-{n}", std::process::id()));
+            std::fs::create_dir(&root).unwrap();
+            let root = root.canonicalize().unwrap();
+            let counted = root.join("counted");
+            std::fs::create_dir(&counted).unwrap();
+            Place { root, counted }
+        }
+
+        /// Count without the check that the program's own functions are in place: these
+        /// tests call them themselves.
+        fn count(&self) -> Saves {
+            super::folders().push(Folder {
+                path: self.counted.clone(),
+                asked: Vec::new(),
+            });
+            COUNTED.fetch_add(1, Ordering::SeqCst);
+            Saves {
+                folder: self.counted.clone(),
+            }
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn is_real(file: &File) -> bool {
+        save_or(file.as_raw_fd(), || REAL) == REAL
+    }
+
+    #[test]
+    fn a_folder_whose_name_ends_in_deleted_is_not_another_one() {
+        let place = Place::new("literal");
+        let sibling = place.root.join("counted (deleted)");
+        std::fs::create_dir(&sibling).unwrap();
+        let saves = place.count();
+        assert!(is_real(&File::open(&sibling).unwrap()), "the sibling");
+        saves.expect::<&str>(&[]);
+        // A file with such a name keeps it, and one that is gone loses the mark.
+        let literal = File::create(place.counted.join("x (deleted)")).unwrap();
+        assert!(!is_real(&literal));
+        saves.expect(&["x (deleted)"]);
+        let gone = File::create(place.counted.join("y")).unwrap();
+        std::fs::remove_file(place.counted.join("y")).unwrap();
+        assert!(!is_real(&gone));
+        saves.expect(&["y"]);
+        // Gone, with another name left: still gone under the name it was opened by.
+        let linked = File::create(place.counted.join("z")).unwrap();
+        std::fs::hard_link(place.counted.join("z"), place.counted.join("other")).unwrap();
+        std::fs::remove_file(place.counted.join("z")).unwrap();
+        assert!(!is_real(&linked));
+        saves.expect(&["z"]);
+    }
+
+    #[test]
+    fn a_name_keeps_its_bytes() {
+        let place = Place::new("bytes");
+        let raw = OsStr::from_bytes(b"a\xff");
+        let saves = place.count();
+        assert!(!is_real(&File::create(place.counted.join(raw)).unwrap()));
+        saves.expect(&[Path::new(raw)]);
+    }
+
+    /// The real call fails on both, so neither is noted.
+    #[test]
+    fn what_cannot_be_saved_is_not_noted() {
+        const O_PATH: c_int = 0o10000000;
+        const O_NONBLOCK: c_int = 0o4000;
+        let place = Place::new("path");
+        let name = place.counted.join("file");
+        std::fs::write(&name, b"x").unwrap();
+        let pipe = place.counted.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let saves = place.count();
+        let mut only_path = OpenOptions::new();
+        only_path.read(true).custom_flags(O_PATH);
+        assert!(is_real(&only_path.open(&name).unwrap()), "a file");
+        assert!(
+            is_real(&only_path.open(&place.counted).unwrap()),
+            "a folder"
+        );
+        let mut waiting = OpenOptions::new();
+        waiting.read(true).custom_flags(O_NONBLOCK);
+        assert!(is_real(&waiting.open(&pipe).unwrap()), "a pipe");
+        assert!(save_or(-1, || REAL) == REAL, "not open");
+        saves.expect::<&str>(&[]);
+    }
+
+    /// While threads keep saving, counting stops: every save was noted or made.
+    #[test]
+    fn no_save_is_lost_when_counting_stops() {
+        let place = Place::new("race");
+        let file = File::create(place.counted.join("file")).unwrap();
+        for round in 0..2000 {
+            let saves = place.count();
+            let stop = AtomicBool::new(false);
+            let started = AtomicUsize::new(0);
+            let (asked, made, noted) = std::thread::scope(|scope| {
+                let work = || {
+                    let (mut asked, mut made) = (0, 0);
+                    while !stop.load(Ordering::SeqCst) {
+                        asked += 1;
+                        made += usize::from(is_real(&file));
+                        started.fetch_add(1, Ordering::SeqCst);
+                    }
+                    (asked, made)
+                };
+                let workers: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+                while started.load(Ordering::SeqCst) < 8 {
+                    std::hint::spin_loop();
+                }
+                let noted = saves.close().len();
+                stop.store(true, Ordering::SeqCst);
+                workers.into_iter().fold((0, 0, noted), |sum, worker| {
+                    let (asked, made) = worker.join().unwrap();
+                    (sum.0 + asked, sum.1 + made, noted)
+                })
+            });
+            std::mem::forget(saves);
+            assert_eq!(made + noted, asked, "round {round}: a save was lost");
         }
     }
 }
