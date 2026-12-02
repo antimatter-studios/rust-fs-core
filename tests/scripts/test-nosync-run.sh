@@ -8,6 +8,8 @@ RUN="$REPO/scripts/nosync-run.sh"
 fails=0
 ok()   { echo "ok $*"; }
 fail() { echo "not ok $*" >&2; fails=$(( fails + 1 )); }
+# A runner set outside this test is not its business, and the script refuses one.
+unset "CARGO_TARGET_$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')_RUNNER"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -87,6 +89,17 @@ P
 chmod +x "$tmp/keep"
 h="CARGO_TARGET_$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')_RUNNER"
 if env "$h=qemu" CARGO_TARGET_DIR="$tmp/target" "$RUN" "$tmp/keep" >/dev/null 2>&1; then fail "it replaces a runner that was set"; else ok "a runner that is set already is an error, not replaced"; fi
+
+for dir in "a b" "a:b" "$(printf 'a\tb')"; do
+    if CARGO_TARGET_DIR="$tmp/$dir" "$RUN" "$tmp/keep" >/dev/null 2>"$tmp/err"; then
+        fail "a folder name the loader would split is accepted: $dir"
+    elif grep -q "a space or a colon" "$tmp/err"; then
+        ok "a folder name the loader would split is refused, and why is said"
+    else
+        fail "refused for another reason: $(tail -1 "$tmp/err")"
+    fi
+done
+grep -q "start command-line tools" "$RUN" && ok "it says which tests it is for" || fail "it does not say which tests it is for"
 
 # nosync-check.sh: a repository's two lists.
 CHECK="$REPO/scripts/nosync-check.sh"
