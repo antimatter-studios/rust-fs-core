@@ -53,11 +53,22 @@ superseded() {
 superseded FLTH_VERBOSE "${FLTH_VERBOSE:-}" OUTPUT_BUDGET_VERBOSE
 superseded FLTH_FAIL_TAIL "${FLTH_FAIL_TAIL:-}" OUTPUT_BUDGET_FAIL_TAIL
 
+# A budget that is not a number would be no budget. Fifteen digits are what the
+# arithmetic below has room for.
+whole() {
+    case "$2" in
+        ''|*[!0123456789]*|????????????????*)
+            echo "output-budget.sh: $1 takes a whole number, not '$2'" >&2
+            exit 2
+            ;;
+    esac
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --log)       shift; LOG="${1:-}" ;;
-        --max-lines) shift; MAX_LINES="${1:-0}" ;;
-        --max-bytes) shift; MAX_BYTES="${1:-0}" ;;
+        --max-lines) shift; whole --max-lines "${1:-}"; MAX_LINES="$1" ;;
+        --max-bytes) shift; whole --max-bytes "${1:-}"; MAX_BYTES="$1" ;;
         --tail)      shift; TAIL="${1:-0}" ;;
         --label)     shift; LABEL="${1:-}" ;;
         --verbose|-v) VERBOSE=1 ;;

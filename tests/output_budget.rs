@@ -211,6 +211,61 @@ fn a_budget_with_a_leading_zero_is_decimal() {
     }
 }
 
+/// A budget is a whole number. Anything else stops before the command runs: a budget that
+/// is not read would let every run pass.
+#[test]
+fn a_budget_that_is_not_a_whole_number_stops_before_the_command_runs() {
+    for flag in ["--max-lines", "--max-bytes"] {
+        for bad in [
+            "",
+            " ",
+            "abc",
+            "-1",
+            "+1",
+            "1.5",
+            "1k",
+            "0x10",
+            "1e3",
+            " 5",
+            "5 ",
+            "5\n",
+            "1_000",
+            "$(echo 5)",
+            "a[0]",
+            "1000000000000000",
+        ] {
+            let log = log_path("bad-budget.log");
+            let output = run(&["--log", &log, flag, bad, "--", "echo", "ran"], false);
+            let terminal = printed(&output);
+            assert_eq!(output.status.code(), Some(2), "{flag} {bad:?}: {terminal}");
+            assert!(
+                terminal.contains(&format!("{flag} takes a whole number")),
+                "{flag} {bad:?}: {terminal}"
+            );
+            assert!(
+                !repo().join(&log).exists(),
+                "{flag} {bad:?}: the command ran"
+            );
+        }
+        let log = log_path("good-budget.log");
+        for good in ["0", "00", "7", "007", "999999999999999"] {
+            let output = run(&["--log", &log, flag, good, "--", "echo", "ran"], false);
+            assert!(
+                output.status.success(),
+                "{flag} {good}: {}",
+                printed(&output)
+            );
+        }
+        let output = run(&["--log", &log, flag], false);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{flag} alone: {}",
+            printed(&output)
+        );
+    }
+}
+
 /// How much a failing command printed changes nothing about how it failed.
 #[test]
 fn a_failing_command_over_its_budget_keeps_its_own_status() {

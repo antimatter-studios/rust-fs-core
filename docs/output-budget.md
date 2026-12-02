@@ -85,6 +85,8 @@ The stable behavior is:
   `output-budget: FAILED, more than 10% over budget` and returns **65**, which
   tells it apart from a failing suite. The arithmetic is in whole numbers, so a
   budget below 10 has no room above it;
+- a budget is a whole number of at most 15 digits, and 0 is no budget. Anything
+  else stops with status 2 before the command runs;
 - either message names each size over its budget, that budget, the size above
   which it fails, the log and this document. The configured tail is printed as
   on failure, unless verbose output already showed it;
