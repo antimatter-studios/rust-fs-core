@@ -439,15 +439,27 @@ done
 
 # Force the interpreter used by the gate to lack third-party modules,
 # regardless of what the runner happens to have installed.
-REAL_PYTHON="$(command -v python3)"
+# Ask Python itself, since a PATH lookup can return a shim that calls us again.
+REAL_PYTHON="$(python3 -c 'import sys; print(sys.executable)')" ||
+    { echo "FAIL  could not resolve the python3 interpreter" >&2; exit 1; }
+if [[ "$REAL_PYTHON" != /* ]]; then
+    echo "FAIL  python3 did not report an absolute interpreter path: $REAL_PYTHON" >&2
+    exit 1
+fi
 mkdir -p "$SANDBOX/no-yaml-bin"
-cat > "$SANDBOX/no-yaml-bin/python3" <<EOF
+cat > "$SANDBOX/no-yaml-bin/python3" <<'EOF'
 #!/usr/bin/env bash
-exec "$REAL_PYTHON" -S "\$@"
+set -u
+if [[ ${FS_CORE_NO_YAML_PYTHON_ACTIVE:-} == 1 ]]; then
+    echo 'No-PyYAML wrapper invoked itself' >&2
+    exit 1
+fi
+export FS_CORE_NO_YAML_PYTHON_ACTIVE=1
+exec "$FS_CORE_NO_YAML_PYTHON" -S "$@"
 EOF
 chmod +x "$SANDBOX/no-yaml-bin/python3"
 dir="$(caller missing-yaml "$ONE" <<<"$WORKFLOW")"
-gate "$dir" PATH="$SANDBOX/no-yaml-bin:$PATH"
+gate "$dir" PATH="$SANDBOX/no-yaml-bin:$PATH" FS_CORE_NO_YAML_PYTHON="$REAL_PYTHON"
 if [ "$status" -eq 2 ] && grep -qF 'PyYAML' <<<"$said" &&
     grep -qF 'host-tools setup' <<<"$said" && ! grep -qF Traceback <<<"$said"; then
     ok "a missing yaml module names PyYAML and the repository's host-tools setup"

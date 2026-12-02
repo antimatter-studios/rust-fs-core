@@ -553,27 +553,55 @@ fn a_python_that_ends_lines_with_crlf_packages_the_same_zip() {
     let caller = Caller::new("windows-crlf");
     let exe = format!("{REPO}.exe");
     caller.build("target/release", &exe, &Stub::default());
-    let real = Command::new("sh")
-        .args(["-c", "command -v python3"])
+    // A PATH lookup can return a shim that dispatches back into the wrapper.
+    let real = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
         .output()
-        .unwrap();
-    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
-    assert!(!real.is_empty(), "python3 is needed to run package-cli.sh");
+        .expect("run python3 to find the interpreter");
+    assert!(real.status.success(), "find python3: {}", printed(&real));
+    let real = std::str::from_utf8(&real.stdout)
+        .expect("python3 executable path is UTF-8")
+        .trim_end_matches(['\r', '\n']);
+    assert!(
+        Path::new(real).is_absolute(),
+        "invalid python3 path {real:?}"
+    );
     caller.write(
         "crlf-bin/python3",
-        &format!("#!/usr/bin/env bash\nset -o pipefail\n\"{real}\" \"$@\" | sed 's/$/\\r/'\n"),
+        r#"#!/usr/bin/env bash
+set -uo pipefail
+if [[ ${FS_CORE_CRLF_PYTHON_ACTIVE:-} == 1 ]]; then
+    echo 'CRLF Python wrapper invoked itself' >&2
+    exit 1
+fi
+export FS_CORE_CRLF_PYTHON_ACTIVE=1
+"$FS_CORE_CRLF_PYTHON" "$@" | sed 's/$/\r/'
+"#,
     );
-    fs::set_permissions(
-        caller.root.join("crlf-bin/python3"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    let wrapper = caller.root.join("crlf-bin/python3");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let recursive = Command::new(&wrapper)
+        .args(["-c", "pass"])
+        .env("FS_CORE_CRLF_PYTHON", real)
+        .env("FS_CORE_CRLF_PYTHON_ACTIVE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(recursive.status.code(), Some(1), "{}", printed(&recursive));
+    assert!(
+        String::from_utf8_lossy(&recursive.stderr).contains("CRLF Python wrapper invoked itself"),
+        "{}",
+        printed(&recursive)
+    );
     let path = format!(
         "{}:{}",
         caller.root.join("crlf-bin").display(),
         std::env::var("PATH").unwrap()
     );
-    let run = caller.package(&["9.9.9", "windows-x86_64"], "", &[("PATH", path)]);
+    let run = caller.package(
+        &["9.9.9", "windows-x86_64"],
+        "",
+        &[("PATH", path), ("FS_CORE_CRLF_PYTHON", real.to_owned())],
+    );
     let zip = run.tarball();
     assert_eq!(
         zip.file_name().unwrap().to_string_lossy(),
