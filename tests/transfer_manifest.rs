@@ -781,7 +781,7 @@ for field,ns in [('accessed',s.st_atime_ns),('modified',s.st_mtime_ns),('changed
 #[test]
 fn unverified_file_and_tree_exports_append_no_evidence() {
     for tree in [false, true] {
-        let (ledger, dest, _) = export_run(
+        let (ledger, dest, outcome) = export_run(
             if tree {
                 "unverified-tree"
             } else {
@@ -791,10 +791,15 @@ fn unverified_file_and_tree_exports_append_no_evidence() {
             tree,
         );
         assert!(crate::bounded::small_file(ledger).unwrap().is_empty());
-        assert_eq!(
-            crate::bounded::small_file(if tree { dest.join("first") } else { dest }).unwrap(),
-            b"abc"
-        );
+        let published = if tree { dest.join("first") } else { dest };
+        let bytes = crate::bounded::small_file(&published).unwrap_or_else(|error| {
+            panic!(
+                "read exported file {}: {error}; export report: {:?}",
+                published.display(),
+                outcome.report
+            )
+        });
+        assert_eq!(bytes, b"abc");
     }
 }
 
