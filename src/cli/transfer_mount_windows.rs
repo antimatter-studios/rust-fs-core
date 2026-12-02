@@ -107,8 +107,8 @@ pub(super) const GONE_RETRIES: usize = 3;
 ///
 /// A volume can go between the listing and the question (a virtual disk detached by
 /// another process): a volume that is gone cannot hold the image. So when `ask` says a
-/// volume is gone, the volumes are listed again, and a volume the new listing no longer
-/// names is left out. One still named is asked again, at most [`GONE_RETRIES`] times,
+/// volume is gone, the volumes are listed again, and a volume that two listings in a row
+/// no longer name is left out; one that comes back in a later listing is asked again. One still named is asked again, at most [`GONE_RETRIES`] times,
 /// and then the error stands. Any other error stands at once: a volume that cannot be
 /// asked about is not one that is not there.
 pub(super) fn snapshot<L, A>(mut list: L, mut ask: A) -> io::Result<Vec<Volume>>
@@ -136,10 +136,21 @@ where
         if gone.is_empty() {
             return Ok(volumes);
         }
-        let listed = list()?;
+        let mut listed = list()?;
+        // Two listings in a row must lack a volume before it is left out: one can be
+        // taken while the volume is between two states.
+        if gone.iter().any(|(name, _)| !listed.contains(name)) {
+            for name in list()? {
+                if !listed.contains(&name) {
+                    listed.push(name);
+                }
+            }
+        }
         for (name, err) in gone {
             if !listed.contains(&name) {
-                // Gone for good: a volume that is not there holds no image.
+                // A volume that is not there holds no image. Should a later listing name
+                // it again, it is a new volume to ask about.
+                seen.remove(&name);
                 continue;
             }
             let tried = tries.entry(name.clone()).or_insert(0);
@@ -948,7 +959,38 @@ mod tests {
             &[("a", vec![None]), ("b", vec![Some(433)]), ("c", vec![None])],
         );
         assert_eq!(host.run().unwrap(), ["a", "c"]);
-        assert_eq!(host.listed.get(), 2, "the volumes were listed again");
+        assert_eq!(host.listed.get(), 3, "the volumes were listed twice more");
+    }
+
+    /// Dropped after two listings without it, then listed again while another volume is
+    /// still being asked: it may hold the image, so it is asked again.
+    #[test]
+    fn a_volume_that_was_left_out_and_comes_back_is_asked_again() {
+        for code in [433, 1167, 55, 21] {
+            let host = Host::new(
+                vec![vec!["b", "c"], vec!["c"], vec!["c"], vec!["b", "c"]],
+                &[
+                    ("b", vec![Some(code), None]),
+                    ("c", vec![Some(code), Some(code), None]),
+                ],
+            );
+            let mut got = host.run().unwrap();
+            got.sort();
+            assert_eq!(got, ["b", "c"], "{code}: b came back and is listed");
+        }
+    }
+
+    #[test]
+    fn one_listing_without_a_volume_does_not_leave_it_out() {
+        for code in [433, 1167, 55, 21] {
+            let host = Host::new(
+                vec![vec!["b", "c"], vec!["c"], vec!["b", "c"]],
+                &[("b", vec![Some(code), None]), ("c", vec![None])],
+            );
+            let mut got = host.run().unwrap();
+            got.sort();
+            assert_eq!(got, ["b", "c"], "{code}: only one listing lacked b");
+        }
     }
 
     /// What real Windows runs said of a virtual disk detached in between: 55 in run
