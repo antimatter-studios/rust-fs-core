@@ -17,13 +17,16 @@ quiet="$1" durable="$2" tests="$3"
 fails=0
 no() { echo "nosync-check: $*" >&2; fails=$(( fails + 1 )); }
 
-names() { sed -e 's/#.*//' -e 's/[[:space:]].*//' "$1" | grep -v '^$'; }
+# A list's lines: no Windows line endings, and the last one ends in a line break too.
+lines() { tr -d '\r' <"$1" | awk 1; }
+names() { lines "$1" | sed -e 's/#.*//' -e 's/[[:space:]].*//' | grep -v '^$'; }
 for list in "$quiet" "$durable"; do
     [ -s "$list" ] && [ -n "$(names "$list")" ] || { no "$list is empty or missing"; continue; }
     twice="$(names "$list" | LC_ALL=C sort | uniq -d)"
     [ -z "$twice" ] || no "$list lists $twice twice"
     while IFS= read -r name; do
-        [ -f "$tests/$name.rs" ] || no "$name is in $list and $tests/$name.rs is not there"
+        [ -f "$tests/$name.rs" ] || { no "$name is in $list and $tests/$name.rs is not there"; continue; }
+        { : <"$tests/$name.rs"; } 2>/dev/null || no "$name is in $list and $tests/$name.rs cannot be opened"
     done < <(names "$list")
 done
 [ "$fails" -eq 0 ] || exit 1
@@ -57,5 +60,5 @@ while IFS= read -r line; do
     for field in "${fields[@]:1}"; do
         case "$field" in sync=*|durable=*|power=*|crash=*|torn=*|journal=*) ;; *) no "${fields[0]}: what is $field" ;; esac
     done
-done <"$quiet"
+done < <(lines "$quiet")
 [ "$fails" -eq 0 ]

@@ -123,6 +123,23 @@ lists 'plain\n' ''; refuses "no durability list"
 lists '' 'proof\n'; refuses "no list of quiet files"
 lists 'gone\n' 'proof\n'; refuses "a file that is not there"
 lists 'plain\n' 'gone\n'; refuses "a durability file that is not there"
+lists 'plain\nproof' 'plain\n'; refuses "a list whose last line has no line break is still compared"
+lists 'plain\nnamed' 'proof\n'; refuses "a mention in a last line with no line break"
+lists 'plain\nnamed crash=1' 'proof'; passes "a last line with no line break is read"
+lists 'named\r\n' 'proof\r\n'; refuses "a mention in a list with Windows line endings"
+lists 'plain\r\nnamed crash=1\r\n' 'proof\r\n'; passes "Windows line endings are read as line endings"
+lists 'proof sync=1 power=1\r\n' 'plain\r\n'; refuses "a file that saves, in a list with Windows line endings"
+# A file that is there and cannot be opened. Root can open any, so a loop of links stands in.
+ln -s unopened.rs "$t/tests/unopened.rs"
+lists 'unopened\n' 'proof\n'; refuses "a file that cannot be opened"
+lists 'plain\n' 'unopened\n'; refuses "a durability file that cannot be opened"
+if [ "$(id -u)" != 0 ]; then
+    echo 'fn d() {}' >"$t/tests/closed.rs"; chmod 000 "$t/tests/closed.rs"
+    lists 'closed\n' 'proof\n'; refuses "a file this user may not read"
+    lists 'plain\n' 'closed\n'; refuses "a durability file this user may not read"
+fi
+mkdir "$t/tests/folder.rs"
+lists 'folder\n' 'proof\n'; refuses "a folder in place of a file"
 lists 'plain\nplain\n' 'proof\n'; refuses "a file listed twice"
 for w in fsync fdatasync syncfs sync_data sync_range durable durability "power cut" "power failure" crash crashed torn journal; do
     echo "fn x() {} // $w" >"$t/tests/w.rs"; lists 'w\n' 'proof\n'; says >/dev/null && fail "the word is not noticed: $w"
