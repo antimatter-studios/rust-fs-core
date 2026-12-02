@@ -109,7 +109,7 @@ echo 'fn a() { assert!(true); }' >"$t/tests/plain.rs"
 echo 'fn b() { /* not a crash */ }' >"$t/tests/named.rs"
 echo 'fn c() { f.sync_all(); } // after a power cut' >"$t/tests/proof.rs"
 says() { "$CHECK" "$t/quiet" "$t/durable" "$t/tests" 2>&1; }
-lists() { printf "$1" >"$t/quiet"; printf "$2" >"$t/durable"; }
+lists() { printf -- "$1" >"$t/quiet" && printf -- "$2" >"$t/durable" || fail "could not write the lists: $1 $2"; }
 passes() { if says >/dev/null; then ok "$1"; else fail "$1: $(says | tail -1)"; fi; }
 refuses() { if says >/dev/null; then fail "not refused: $1"; else ok "refused: $1"; fi; }
 lists 'plain\n' 'proof\n'; passes "a file that mentions nothing is accepted"
@@ -149,10 +149,18 @@ lists '  plain\n\tnamed crash=1\n' '  proof\n'; passes "indented names are read"
 lists '# why\n\n  # and why\nplain # this one\n' 'proof\n'; passes "comments and blank lines are no names"
 lists '# only a comment\n' 'proof\n'; refuses "a list of comments only"
 lists ' \n\r\n' 'proof\n'; refuses "a list of blank lines only"
-mkdir "$t/tests/sub"; cp "$t/tests/plain.rs" "$t/tests/sub/plain.rs"
+mkdir "$t/tests/sub"; cp "$t/tests/plain.rs" "$t/tests/sub/plain.rs"; cp "$t/tests/plain.rs" "$t/tests/-plain.rs"
+not_bare() { # LIST NAME
+    local said; said="$(says)" && fail "not refused: $2"
+    if grep -qxF -e "$2" "$t/$1" && grep -qF -e "$2 in $t/$1 is not a bare name" <<<"$said"; then
+        ok "refused as not bare in the $1 list: $2"
+    else
+        fail "not refused as not bare in the $1 list: $2: $said"
+    fi
+}
 for name in ./plain sub/plain ../tests/plain plain.rs "$t/tests/plain" 'pl*' -plain; do
-    lists "$name\\n" 'proof\n'; refuses "a name that is not bare: $name"
-    lists 'named crash=1\n' "$name\\n"; refuses "a durability name that is not bare: $name"
+    lists "$name\\n" 'proof\n'; not_bare quiet "$name"
+    lists 'named crash=1\n' "$name\\n"; not_bare durable "$name"
 done
 lists './proof sync=1 power=1\n' 'proof\n'; refuses "a file in both lists under another spelling"
 lists 'plain\n' './plain\n'; refuses "a durability file under another spelling"
