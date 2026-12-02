@@ -198,6 +198,33 @@ fn open_best_effort_falls_back_to_read_only_on_an_unwritable_file() {
     let path = tmp_image(&[7u8; 16]);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
 
+    // The Linux ZFS guest runs the combined test binary as root. Keep its file
+    // privileges for other tests and drop DAC override only in this test's child.
+    #[cfg(target_os = "linux")]
+    if std::fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        std::fs::remove_file(&path).unwrap();
+        const CHILD: &str = "AM_FS_CORE_FILE_DEVICE_RO_CHILD";
+        assert!(
+            std::env::var_os(CHILD).is_none(),
+            "a file with mode 0444 is writable after dropping DAC override"
+        );
+        let output = std::process::Command::new("setpriv")
+            .args(["--bounding-set=-dac_override", "--"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "file_device_edge_cases::open_best_effort_falls_back_to_read_only_on_an_unwritable_file",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the permission test with DAC override dropped");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "read-only fallback child failed: {output:?}"
+        );
+        return;
+    }
+
     let dev = FileDevice::open_best_effort(&path).unwrap();
 
     // The assertion the old test never made, and the one that fails if the
