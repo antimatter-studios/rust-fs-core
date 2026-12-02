@@ -56,6 +56,116 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+/// An error from a query of a volume, with the system's code that made it. `io::Error::new`
+/// drops the code, and a caller that must tell a volume that has gone from one that
+/// refuses needs it.
+#[derive(Debug)]
+pub(super) struct Query {
+    code: Option<i32>,
+    text: String,
+}
+
+impl std::fmt::Display for Query {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Query {}
+
+/// `err` as the query that failed names it, keeping the code.
+pub(super) fn query_error(query: String, err: io::Error) -> io::Error {
+    let code = err.raw_os_error();
+    io::Error::new(
+        err.kind(),
+        Query {
+            code,
+            text: format!("{query}: {err}"),
+        },
+    )
+}
+
+/// Whether `err` says the volume is no longer there: `ERROR_NO_SUCH_DEVICE` (433) and
+/// `ERROR_DEVICE_NOT_CONNECTED` (1167). Not "file not found", "path not found" or "not
+/// ready" (2, 3, 21): on a volume that is listed they say it cannot be asked, not that
+/// it has gone, and the check stays closed on them.
+pub(super) fn is_volume_gone(err: &io::Error) -> bool {
+    let code = err.raw_os_error().or_else(|| {
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<Query>())
+            .and_then(|query| query.code)
+    });
+    matches!(code, Some(433 | 1167))
+}
+
+/// How many times a volume that says it is gone is looked for again.
+pub(super) const GONE_RETRIES: usize = 3;
+
+/// The volumes of the host, listed by `list` and asked about one by one by `ask`.
+///
+/// A volume can go between the listing and the question (a virtual disk detached by
+/// another process): a volume that is gone cannot hold the image. So when `ask` says a
+/// volume is gone, the volumes are listed again, and a volume the new listing no longer
+/// names is left out. One still named is asked again, at most [`GONE_RETRIES`] times,
+/// and then the error stands. Any other error stands at once: a volume that cannot be
+/// asked about is not one that is not there.
+pub(super) fn snapshot<L, A>(mut list: L, mut ask: A) -> io::Result<Vec<Volume>>
+where
+    L: FnMut() -> io::Result<Vec<String>>,
+    A: FnMut(String) -> io::Result<Volume>,
+{
+    use std::collections::BTreeMap;
+    let mut volumes = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = list()?;
+    seen.extend(pending.iter().cloned());
+    let mut tries: BTreeMap<String, usize> = BTreeMap::new();
+    // One round for each time the volumes are listed again, so a host that keeps
+    // losing volumes cannot keep this going.
+    for _ in 0..=GONE_RETRIES {
+        let mut gone = Vec::new();
+        for name in std::mem::take(&mut pending) {
+            match ask(name.clone()) {
+                Ok(volume) => volumes.push(volume),
+                Err(err) if is_volume_gone(&err) => gone.push((name, err)),
+                Err(err) => return Err(err),
+            }
+        }
+        if gone.is_empty() {
+            return Ok(volumes);
+        }
+        let listed = list()?;
+        for (name, err) in gone {
+            if !listed.contains(&name) {
+                // Gone for good: a volume that is not there holds no image.
+                continue;
+            }
+            let tried = tries.entry(name.clone()).or_insert(0);
+            *tried += 1;
+            if *tried > GONE_RETRIES {
+                return Err(err);
+            }
+            pending.push(name);
+        }
+        // A volume that appeared since the first listing is asked about too: it may be
+        // where the image is.
+        for name in listed {
+            if seen.insert(name.clone()) {
+                pending.push(name);
+            }
+        }
+        if pending.is_empty() {
+            return Ok(volumes);
+        }
+    }
+    // The rounds are spent and volumes that are listed still say they are gone.
+    Err(io::Error::other(format!(
+        "volumes {} are listed and say they are gone, after {} tries",
+        pending.join(", "),
+        GONE_RETRIES
+    )))
+}
+
 /// Classifies a target path. `Ok(None)` is a file path, including
 /// `\\?\C:\...` and `\\?\UNC\...`; a device-namespace path that is neither a
 /// drive nor a volume is an error, so the probe fails closed.
@@ -308,7 +418,7 @@ mod probe {
     }
 
     fn failed(query: String, err: io::Error) -> io::Error {
-        io::Error::new(err.kind(), format!("{query}: {err}"))
+        super::query_error(query, err)
     }
 
     fn last_failed(query: String) -> io::Error {
@@ -354,7 +464,13 @@ mod probe {
         Ok(until_nul(&name))
     }
 
+    /// Every volume of the host, a volume that has gone in the meantime left out (see
+    /// [`super::snapshot`]).
     fn volumes() -> io::Result<Vec<Volume>> {
+        super::snapshot(volume_names, volume)
+    }
+
+    fn volume_names() -> io::Result<Vec<String>> {
         let mut name = [0u16; NAME_LENGTH];
         // SAFETY: the buffer is writable for the length passed.
         let find = unsafe { FindFirstVolumeW(name.as_mut_ptr(), NAME_LENGTH as u32) };
@@ -377,7 +493,7 @@ mod probe {
         // SAFETY: closes the search handle exactly once.
         unsafe { FindVolumeClose(find) };
         listed?;
-        names.into_iter().map(volume).collect()
+        Ok(names)
     }
 
     /// Only a mounted volume can mount a target, so only those are placed
@@ -766,5 +882,140 @@ mod tests {
             decide(Target::<u64>::Drive(1), &[], &idle).unwrap(),
             MountState::default()
         );
+    }
+
+    fn gone() -> io::Error {
+        io::Error::from_raw_os_error(433)
+    }
+
+    /// A host whose listing is `listings[n]` the nth time it is asked, and whose volumes
+    /// answer from `answers`: a volume's script, one reply per question.
+    struct Host {
+        listings: Vec<Vec<&'static str>>,
+        listed: std::cell::Cell<usize>,
+        script: std::cell::RefCell<std::collections::BTreeMap<&'static str, Vec<Option<i32>>>>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Host {
+        fn new(
+            listings: Vec<Vec<&'static str>>,
+            script: &[(&'static str, Vec<Option<i32>>)],
+        ) -> Self {
+            Host {
+                listings,
+                listed: std::cell::Cell::new(0),
+                script: std::cell::RefCell::new(script.iter().cloned().collect()),
+                asked: Default::default(),
+            }
+        }
+
+        fn run(&self) -> io::Result<Vec<String>> {
+            snapshot(
+                || {
+                    let at = self.listed.get().min(self.listings.len() - 1);
+                    self.listed.set(self.listed.get() + 1);
+                    Ok(self.listings[at].iter().map(|n| (*n).to_owned()).collect())
+                },
+                |name| {
+                    self.asked.borrow_mut().push(name.clone());
+                    let mut script = self.script.borrow_mut();
+                    let replies = script.get_mut(name.as_str()).expect("a scripted volume");
+                    let reply = if replies.len() > 1 {
+                        replies.remove(0)
+                    } else {
+                        replies[0]
+                    };
+                    match reply {
+                        None => Ok(volume(&name, &[1], &["E:\\"], false)),
+                        Some(code) => Err(query_error(
+                            format!("GetVolumeInformationW {name}"),
+                            io::Error::from_raw_os_error(code),
+                        )),
+                    }
+                },
+            )
+            .map(|volumes| volumes.into_iter().map(|v| v.name).collect())
+        }
+    }
+
+    #[test]
+    fn a_volume_that_is_gone_and_no_longer_listed_is_left_out() {
+        let host = Host::new(
+            vec![vec!["a", "b", "c"], vec!["a", "c"]],
+            &[("a", vec![None]), ("b", vec![Some(433)]), ("c", vec![None])],
+        );
+        assert_eq!(host.run().unwrap(), ["a", "c"]);
+        assert_eq!(host.listed.get(), 2, "the volumes were listed again");
+    }
+
+    #[test]
+    fn a_volume_that_is_gone_once_and_answers_when_asked_again_is_kept() {
+        let host = Host::new(
+            vec![vec!["a", "b"]],
+            &[("a", vec![None]), ("b", vec![Some(1167), None])],
+        );
+        assert_eq!(host.run().unwrap(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_volume_that_stays_listed_and_stays_gone_is_an_error_after_a_bounded_number_of_tries() {
+        let host = Host::new(
+            vec![vec!["a", "b"]],
+            &[("a", vec![None]), ("b", vec![Some(433)])],
+        );
+        let error = host.run().unwrap_err();
+        assert!(is_volume_gone(&error), "{error}");
+        assert!(
+            error.to_string().contains("GetVolumeInformationW b"),
+            "{error}"
+        );
+        let asked_b = host.asked.borrow().iter().filter(|n| *n == "b").count();
+        assert_eq!(asked_b, 1 + GONE_RETRIES, "{:?}", host.asked.borrow());
+    }
+
+    #[test]
+    fn any_other_error_stands_at_once_and_the_volumes_are_not_listed_again() {
+        // 5 access denied, and 2, 3 and 21, which do not mean the volume is gone.
+        for code in [5, 2, 3, 21, 32] {
+            let host = Host::new(
+                vec![vec!["a", "b"], vec!["a"]],
+                &[("a", vec![None]), ("b", vec![Some(code)])],
+            );
+            let error = host.run().unwrap_err();
+            assert!(!is_volume_gone(&error), "{code}: {error}");
+            assert_eq!(host.listed.get(), 1, "{code}: listed again");
+            let asked_b = host.asked.borrow().iter().filter(|n| *n == "b").count();
+            assert_eq!(asked_b, 1, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_volume_is_gone_by_the_code_whether_it_is_raw_or_kept_by_query_error() {
+        assert!(is_volume_gone(&gone()));
+        assert!(is_volume_gone(&io::Error::from_raw_os_error(1167)));
+        assert!(is_volume_gone(&query_error("q".to_owned(), gone())));
+        assert!(!is_volume_gone(&io::Error::from_raw_os_error(2)));
+        assert!(!is_volume_gone(&io::Error::other("433")));
+        assert!(query_error("q".to_owned(), gone())
+            .to_string()
+            .starts_with("q: "));
+    }
+
+    #[test]
+    fn an_error_listing_the_volumes_again_stands() {
+        let calls = std::cell::Cell::new(0);
+        let result = snapshot(
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    Ok(vec!["a".to_owned()])
+                } else {
+                    Err(io::Error::other("FindFirstVolumeW failed"))
+                }
+            },
+            |name| Err(query_error(name, gone())),
+        );
+        assert!(result.unwrap_err().to_string().contains("FindFirstVolumeW"));
     }
 }
