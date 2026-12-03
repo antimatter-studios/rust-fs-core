@@ -91,7 +91,7 @@ jobs:
 
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -203,7 +203,7 @@ jobs:
 
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -325,7 +325,7 @@ jobs:
 
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -439,7 +439,7 @@ jobs:
 
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
