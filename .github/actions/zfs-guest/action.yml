@@ -1,5 +1,9 @@
 name: Prepare the ZFS test guest
 description: Set up the pinned Linux harness and restore its Debian 13 box
+inputs:
+  oracle-only:
+    description: Run prebuilt kernel oracles in a guest without a Rust toolchain
+    default: "false"
 runs:
   using: composite
   steps:
@@ -22,13 +26,20 @@ runs:
         key: ${{ steps.vm-host.outputs.box-cache-key }}
     - name: Configure the isolated guest
       shell: bash
+      env:
+        ORACLE_ONLY: ${{ inputs.oracle-only }}
       run: |
         state="$(mktemp -d "$RUNNER_TEMP/core-zfs.XXXXXXXX")"
         {
           echo "FLTH_CACHE_DIR=$state/cache"
           echo "FLTH_STATE_DIR=$state/state"
           echo "FLTH_VM_PROFILE=zfs"
-          echo "FLTH_SHARED_MEMORY=2G"
+          if [[ "$ORACLE_ONLY" == true ]]; then
+            echo "FLTH_CONFIG=$GITHUB_WORKSPACE/fs-linux-test-oracles.toml"
+            echo "FLTH_SHARED_MEMORY=1536M"
+          else
+            echo "FLTH_SHARED_MEMORY=2G"
+          fi
           echo "FLTH_SHARED_DISK=10G"
           echo "FLTH_SHARED_CPUS=1"
         } >> "$GITHUB_ENV"

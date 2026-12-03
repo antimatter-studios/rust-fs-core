@@ -53,12 +53,30 @@ for host in Linux:linux Darwin:macos MINGW64_NT-10.0:windows MSYS_NT-10.0:window
 done
 
 for counts in '2 1 0' '2 0 1'; do
-    # Each word in counts is one libtest summary field.
-    transcript $counts
+    read -r passed ignored filtered <<< "$counts"
+    transcript "$passed" "$ignored" "$filtered"
     run Linux coverage
     [ "$status" -ne 0 ] || fail "an incomplete harness run passed"
     [[ "$output" == *"did not pass every test in tests/main.rs"* ]] || fail "$output"
 done
+
+transcript 2 0 1
+split_result() {
+    local summary
+    summary="test result: ok. $1 passed; 0 failed; 0 ignored; 0 measured; $2 filtered out; finished in 0.00s"
+    awk -v summary="$summary" '{ print } NR == 2 { print summary }' "$log" > "$log.split"
+    mv "$log.split" "$log"
+}
+split_result 1 2
+FS_CORE_SPLIT_MAIN=1 run Linux coverage
+[ "$status" -eq 0 ] || fail "complementary host and guest runs failed: $output"
+
+transcript 2 0 1
+FS_CORE_SPLIT_MAIN=1 run Linux coverage
+[ "$status" -ne 0 ] || fail "a missing guest run passed"
+split_result 1 1
+FS_CORE_SPLIT_MAIN=1 run Linux coverage
+[ "$status" -ne 0 ] || fail "a guest run with a gap in its selection passed"
 
 transcript 2 0 0
 run Linux coverage

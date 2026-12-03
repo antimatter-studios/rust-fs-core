@@ -28,7 +28,9 @@ fi
 # The quiet transcript must show that every case in the combined binary
 # passed. Then its own --list supplies the per-module split without adding
 # hundreds of lines to the tier's transcript.
-if ! read -r passed binary < <(awk '
+# The Linux CI runner uses complementary exact filters. Require both successful
+# summaries and check that each side passed the number the other filtered out.
+if ! read -r passed binary < <(awk -v split_main="${FS_CORE_SPLIT_MAIN:-0}" '
     { gsub(/\033\[[0-9;]*[a-zA-Z]/, ""); sub(/\r$/, ""); gsub(/\\/, "/") }
     /^[[:space:]]*Running / {
         main = $2 == "tests/main.rs"
@@ -39,8 +41,18 @@ if ! read -r passed binary < <(awk '
         }
         next
     }
-    main && /^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;/ {
-        print $4, binary
+    main && /^test result: / {
+        summaries++
+        if ($0 !~ /^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;/) bad = 1
+        passed[summaries] = $4
+        filtered[summaries] = $12
+        main_binary = binary
+    }
+    END {
+        if (bad) exit 1
+        if (!split_main && summaries == 1 && filtered[1] == 0) print passed[1], main_binary
+        if (split_main && summaries == 2 && passed[1] > 0 && passed[2] > 0 &&
+            passed[1] == filtered[2] && passed[2] == filtered[1]) print passed[1] + passed[2], main_binary
     }
 ' "$log"); then
     echo "::error::$tier did not pass every test in tests/main.rs ($log)" >&2
