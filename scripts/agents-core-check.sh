@@ -15,9 +15,9 @@
 # running last month's rules.
 set -euo pipefail
 
-EXPECTED_SHA256="8defd170502f598507b5d7174acef1243c442fc67134a03812a2a1e81bc7e63e"
-BEGIN='<!-- BEGIN SHARED BLOCK: agent-core v10'
-END='<!-- END SHARED BLOCK: agent-core v10 -->'
+EXPECTED_SHA256="11b06c3263f4733b9377a2c41afc50619d85679c0e4144cf21c4210744dc113e"
+BEGIN='<!-- BEGIN SHARED BLOCK: agent-core v11'
+END='<!-- END SHARED BLOCK: agent-core v11 -->'
 
 ROOT="${FS_CORE_CALLER:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 FILE="$ROOT/AGENTS.md"
@@ -49,4 +49,4 @@ fi
 declared="$(grep -oE 'sha256:[0-9a-f]{64}' "$FILE" | head -1 | cut -d: -f2)"
 [ "$declared" = "$EXPECTED_SHA256" ] || die "the BEGIN marker declares sha256:$declared but the canonical digest is $EXPECTED_SHA256"
 
-echo "agents-core-check: AGENTS.md carries agent-core v10, unmodified"
+echo "agents-core-check: AGENTS.md carries agent-core v11, unmodified"

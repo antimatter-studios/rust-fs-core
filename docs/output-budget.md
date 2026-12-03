@@ -26,7 +26,7 @@ The two things not to do, in the order they are tempting:
 - **Do not route around the wrapper.** A tier invoked directly is a tier with
   no budget, no log and no floor, and it reports exactly the same green.
 
-The over-budget warning points here so the rule is easy to find.
+The over-budget message points here so the rule is easy to find.
 
 ## Resolver contract for standalone clones
 
@@ -79,10 +79,17 @@ The stable behavior is:
   log on a failure. It defaults to 0, because the reader who pays most for a
   tail is an agent re-reading its transcript, and the assertion it wants is
   usually further up the log than its last page;
-- a passing command over its measured line or byte budget succeeds and prints
-  `output-budget: WARNING over budget` with the measurement, limit and log.
-  The configured tail is printed as on failure, unless verbose output already
-  showed it; the warning points to this document;
+- a passing command up to 10% over its measured line or byte budget succeeds
+  and prints `output-budget: WARNING over budget`. Exactly 110% still warns;
+- a passing command more than 10% over either budget prints
+  `output-budget: FAILED, more than 10% over budget` and returns **65**, which
+  tells it apart from a failing suite. The arithmetic is in whole numbers, so a
+  budget below 10 has no room above it;
+- a budget is a whole number of at most 15 digits, and 0 is no budget. Anything
+  else stops with status 2 before the command runs;
+- either message names each size over its budget, that budget, the size above
+  which it fails, the log and this document. The configured tail is printed as
+  on failure, unless verbose output already showed it;
 - a passing run exits 0 **even if its own verdict could not be
   written**. The script's status is a claim about the command it wrapped, so a
   caller whose stdout is closed or full must not read a green tier as a failing

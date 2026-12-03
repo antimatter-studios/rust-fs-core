@@ -16,7 +16,7 @@ with every repository in this family**. Do not edit it here: change the
 canonical copy and propagate it, or `chore lint` will fail. Everything after
 the END marker is specific to this repository.
 
-<!-- BEGIN SHARED BLOCK: agent-core v10 sha256:8defd170502f598507b5d7174acef1243c442fc67134a03812a2a1e81bc7e63e -->
+<!-- BEGIN SHARED BLOCK: agent-core v11 sha256:11b06c3263f4733b9377a2c41afc50619d85679c0e4144cf21c4210744dc113e -->
 ## Claiming work
 
 Several agents work these repositories at the same time. Before you start on
@@ -180,7 +180,8 @@ is watching. **Read the log**: a failing tier names it and does not recite it.
 CI keeps the logs as an artifact, so the detail is always retrievable.
 
 The budget caps the log, not merely what is shown, and every number in the
-table was measured. A run that passes but prints more than its budget **fails**.
+table was measured. A passing run that exceeds its budget by up to 10% warns.
+A passing run that exceeds its budget by more than 10% **fails**.
 
 The reader who pays most for a noisy suite is an agent that re-reads its whole
 transcript on every step, and so pays for one loud run many times over. If a
@@ -271,7 +272,7 @@ a fragment until it ships and a line of `CHANGELOG.md` after, never both.
   copying it is not.
 - **Each of these is a standalone project.** Never mention a consuming
   application in the README, the source, or CLI help.
-<!-- END SHARED BLOCK: agent-core v10 -->
+<!-- END SHARED BLOCK: agent-core v11 -->
 
 ## Skills specific to this repository
 
@@ -518,7 +519,8 @@ measured while that tier still listed every test. That log without its 843
 per-test lines, with libtest's progress rows added, comes to 403 lines: a
 calculation, not a run.
 
-Exit **65** is a passing run that printed more than its budget.
+A passing run up to 10% over its budget warns. Exit **65** is one that printed
+more than that.
 `AM_FS_CORE_VERBOSE=1`, or `chore test -- --verbose`, streams a run as well as
 logging it and does **not** lift the budget. CI keeps `tmp/logs/` as an
 artifact, so the detail is always retrievable.
