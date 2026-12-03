@@ -111,9 +111,9 @@ jobs:
     runs-on: ${{ needs.test-linux-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -403,9 +403,9 @@ jobs:
     runs-on: ${{ needs.fmt-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -454,9 +454,9 @@ jobs:
     runs-on: ${{ needs.coverage-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -514,11 +514,15 @@ jobs:
     name: msrv (Rust 1.89)
     needs: msrv-gate
     runs-on: ${{ needs.msrv-gate.outputs.runner }}
+    env:
+      # The cache calls bare rustc, so override the development toolchain
+      # from rust-toolchain.toml for every step in this job.
+      RUSTUP_TOOLCHAIN: "1.89.0"
     steps:
       - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.89.0
@@ -555,9 +559,9 @@ jobs:
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
       - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ensure-build-essential.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
