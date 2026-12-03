@@ -1,6 +1,7 @@
-use super::{FileVolume, ImageDevice, SaveRequests};
-use crate::{BlockDevice, BlockRead, Error, Result};
+use super::{image::verified_root, FileVolume, ImageDevice, SaveRequests};
+use crate::{BlockDevice, BlockRead, Error, FileDevice, Result};
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -14,7 +15,8 @@ static RESIDENT_PAGES: AtomicUsize = AtomicUsize::new(0);
 /// small descriptor per resident page. Both the excess pages and their
 /// index live in a single sparse file, created only when needed.
 pub struct ImageFork {
-    base: ImageDevice,
+    base: Box<dyn BlockRead>,
+    root: PathBuf,
     spill_index: u64,
     state: Mutex<Delta>,
     saves: SaveRequests,
@@ -75,21 +77,11 @@ enum Location {
 }
 
 impl FileVolume {
-    /// Start an independent case. Finish populating the base before calling
-    /// this and leave it alone while any forks are active.
+    /// Start an independent case. Managed writers must close before a fork
+    /// opens. This image rejects new managed writers until the last fork closes.
+    /// Keep external writers off the image for the same period.
     pub fn fork(&self) -> Result<ImageFork> {
-        let base = self.open_read()?;
-        let spill_index = base
-            .size_bytes()
-            .checked_next_multiple_of(PAGE as u64)
-            .ok_or_else(oversized)?;
-        spill_len(spill_index)?;
-        Ok(ImageFork {
-            base,
-            spill_index,
-            state: Mutex::default(),
-            saves: SaveRequests::default(),
-        })
+        ImageFork::new(self.root().to_owned(), self.open_frozen()?)
     }
 }
 
@@ -109,6 +101,38 @@ fn oversized() -> Error {
 }
 
 impl ImageFork {
+    /// Fork an existing disk-backed regular file using `root` for spill.
+    ///
+    /// The caller must keep the fixture immutable for the life of every
+    /// fork. Close writers beforehand and prevent native tools and other
+    /// handles from writing, growing or truncating the fixture.
+    pub fn open(root: &Path, fixture: &Path) -> Result<Self> {
+        let root = verified_root(root)?;
+        if !std::fs::metadata(fixture)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular fixture file",
+            )
+            .into());
+        }
+        Self::new(root, FileDevice::open(fixture)?)
+    }
+
+    fn new(root: PathBuf, base: impl BlockRead + 'static) -> Result<Self> {
+        let spill_index = base
+            .size_bytes()
+            .checked_next_multiple_of(PAGE as u64)
+            .ok_or_else(oversized)?;
+        spill_len(spill_index)?;
+        Ok(Self {
+            base: Box::new(base),
+            root,
+            spill_index,
+            state: Mutex::default(),
+            saves: SaveRequests::default(),
+        })
+    }
+
     /// Number of flush requests recorded by this case.
     pub fn save_requests(&self) -> usize {
         self.saves.count()
@@ -156,7 +180,18 @@ impl ImageFork {
         let page_len = (self.size_bytes() - start).min(PAGE as u64) as usize;
         let location = self.location(state, number)?;
         if let Location::Memory(slot) = location {
-            state.pages[slot].bytes[within..within + buf.len()].copy_from_slice(buf);
+            let page = &mut state.pages[slot].bytes[..page_len];
+            if page[within..within + buf.len()] != *buf {
+                let mut original = [0; PAGE];
+                self.base.read_at(start, &mut original[..page_len])?;
+                page[within..within + buf.len()].copy_from_slice(buf);
+                if page == &original[..page_len] {
+                    state.pages.swap_remove(slot);
+                    if state.pages.is_empty() {
+                        state.pages = Vec::new();
+                    }
+                }
+            }
             return Ok(());
         }
 
@@ -175,8 +210,7 @@ impl ImageFork {
         }
 
         if state.spill.is_none() {
-            let spill =
-                FileVolume::new_sparse(self.base.volume().root(), spill_len(self.spill_index)?)?;
+            let spill = FileVolume::new_sparse(&self.root, spill_len(self.spill_index)?)?;
             state.spill = Some(spill.open_device()?);
         }
         let spill = state.spill.as_ref().unwrap();
@@ -289,17 +323,54 @@ impl BlockDevice for ImageFork {
 mod tests {
     use super::*;
 
+    static RESIDENT_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn restoring_a_resident_page_releases_its_slot_immediately() {
+        let _serial = RESIDENT_TEST.lock().unwrap();
+        let volume = FileVolume::new_sparse(&std::env::temp_dir(), 64 << 20).unwrap();
+        let writer = volume.open_device().unwrap();
+        writer.write_at(123, b"base").unwrap();
+        drop(writer);
+        let fork = volume.fork().unwrap();
+        fork.write_at(122, b"Xtest").unwrap();
+        assert_eq!(fork.state.lock().unwrap().pages.len(), 1);
+        fork.write_at(124, b"ase").unwrap();
+        assert_eq!(fork.state.lock().unwrap().pages.len(), 1);
+        fork.write_at(122, b"\0b").unwrap();
+        assert!(fork.state.lock().unwrap().pages.is_empty());
+    }
+
     #[test]
     fn resident_pages_are_limited_across_forks_and_released_on_drop() {
+        let _serial = RESIDENT_TEST.lock().unwrap();
         let volume = FileVolume::new_sparse(&std::env::temp_dir(), 64 << 20).unwrap();
-        let mut forks = Vec::new();
-        for _ in 0..=PAGES_PER_PROCESS / PAGES_PER_CASE {
-            let fork = volume.fork().unwrap();
-            for page in 0..PAGES_PER_CASE {
-                fork.write_at((page * PAGE) as u64, &[1]).unwrap();
-            }
-            forks.push(fork);
-        }
+        let count = PAGES_PER_PROCESS / PAGES_PER_CASE + 1;
+        let start = std::sync::Barrier::new(count);
+        let forks = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..count)
+                .map(|case| {
+                    let volume = &volume;
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        let fork = volume.fork().unwrap();
+                        let expected = [case as u8 + 1];
+                        for page in 0..PAGES_PER_CASE {
+                            fork.write_at((page * PAGE) as u64, &expected).unwrap();
+                        }
+                        let mut observed = [0];
+                        fork.read_at(0, &mut observed).unwrap();
+                        assert_eq!(observed, expected);
+                        fork
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
         let resident: usize = forks
             .iter()
             .map(|f| f.state.lock().unwrap().pages.len())

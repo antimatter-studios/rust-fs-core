@@ -4,13 +4,12 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 impl FileVolume {
-    /// Snapshot an image into the same scratch root. Drop any write-back
-    /// caches on the source first so it is quiescent and its bytes are visible.
-    pub fn snapshot(&self) -> io::Result<Self> {
-        Self::snapshot_from(self.root(), self.path())
-    }
-
-    /// Take a private snapshot of a regular fixture file in `root`.
+    /// Take a private snapshot of a settled, regular fixture file in `root`.
+    ///
+    /// The caller must supply a fixture whose bytes are already settled on
+    /// disk and stay stable during the copy. A native clone can force
+    /// writeback of dirty source pages. For throw-away mutations of a fresh
+    /// image, use [`FileVolume::fork`] or [`super::ImageFork::open`].
     pub fn snapshot_from(root: &Path, source: &Path) -> io::Result<Self> {
         let mut source = File::open(source)?;
         let metadata = source.metadata()?;

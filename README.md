@@ -118,8 +118,10 @@ LUKS, LVM and MD-RAID layers. Same trait, opposite direction: consumes a
 ## Disk images in driver tests
 
 Enable Core's `test-support` feature in the driver's dev-dependencies. Pass an
-existing disk-backed scratch directory from the test harness. The image is
-sparse and its path stays live while a volume clone or an open device owns it.
+existing disk-backed scratch directory from the test harness. On Linux an
+overlay mount qualifies when its upper directory can be verified as
+disk-backed. The image is sparse and its path stays live while a volume clone
+or an open device owns it.
 
 ```rust
 use fs_core::test_support::{digest, first_difference, FileVolume};
@@ -142,11 +144,14 @@ fn mutation_case(scratch: &std::path::Path) -> Result<(), Box<dyn std::error::Er
 }
 ```
 
-Use `snapshot` or `FileVolume::snapshot_from` when a native tool needs a private
-image path. Finish writes through any write-back caches before taking a
-snapshot. For conformance tests, pass the read-only device to `SourceDriver`
-and use Core's `Overlay` for a few small patches. Use `fork` for larger mutation
-sweeps and keep the base fixed until the cases have closed.
+Use `FileVolume::snapshot_from` with a settled fixture when a native tool
+needs a private image path. Cloning a dirty source can force writeback.
+Use `fork` for throw-away mutations of a fresh image. Close managed writers
+before forking. The image refuses new managed writers until all its forks
+close. `ImageFork::open` also accepts an existing on-disk fixture that the
+caller keeps immutable for every fork's lifetime. For conformance tests,
+pass the read-only device to `SourceDriver` and use Core's `Overlay`
+for a few small patches.
 
 Device flushes count requests by default. Keep real saves for power-loss,
 writeback and recovery tests whose verdict depends on persistence, and native

@@ -168,7 +168,7 @@ jobs:
         shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
@@ -272,7 +272,7 @@ jobs:
         shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
@@ -361,7 +361,7 @@ jobs:
         shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
