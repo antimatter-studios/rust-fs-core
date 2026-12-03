@@ -40,6 +40,9 @@ runs:
           else
             echo "FLTH_SHARED_MEMORY=2G"
           fi
+          # This job deletes the guest's disk (destroy.sh), so a host crash may lose it.
+          # Harness releases that do not know the setting ignore it.
+          echo "FLTH_THROWAWAY_DISK=1"
           echo "FLTH_SHARED_DISK=10G"
           echo "FLTH_SHARED_CPUS=1"
         } >> "$GITHUB_ENV"
