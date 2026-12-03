@@ -119,6 +119,9 @@ jobs:
           toolchain: 1.95.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - name: verify the packaged family scripts
         # A consumer with no checkout of this repository gets these from the
         # published crate, through cargo, so the package must carry them.
@@ -224,6 +227,9 @@ jobs:
           toolchain: 1.95.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - name: verify the packaged family scripts
         # A consumer with no checkout of this repository gets these from the
         # published crate, through cargo, so the package must carry them.
@@ -313,6 +319,9 @@ jobs:
           toolchain: 1.95.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - name: verify the packaged family scripts
         # A consumer with no checkout of this repository gets these from the
         # published crate, through cargo, so the package must carry them.
@@ -462,6 +471,9 @@ jobs:
           toolchain: 1.95.0
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: ./.github/actions/zfs-guest
       # THE SAME ACKNOWLEDGEMENT AS THE `test` JOB, and it has to be
@@ -527,6 +539,9 @@ jobs:
         with:
           toolchain: 1.89.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
       # `+1.89.0`, not the default: rust-toolchain.toml pins the development
       # toolchain, and a toolchain file overrides rustup's default, so a bare
       # `cargo` here checked with 1.95 and never with 1.89 (#401).
@@ -566,6 +581,9 @@ jobs:
         with:
           toolchain: 1.95.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
