@@ -656,13 +656,14 @@ fn the_debug_tier_prints_progress_not_one_line_per_test() {
     // 45857521244): 843 of them were libtest's one line per test (#518).
     // --quiet goes after cargo's `--`: before it, cargo drops the `Running`
     // lines that the per-target floors read.
-    let expected = "-- cargo test --locked --all-targets --features cli,layers -- --quiet";
     let mut listing = Vec::new();
-    for name in [
-        "chores.yml",
-        ".github/workflows/ci.yml",
-        ".github/workflows/release.yml",
+    for (name, features) in [
+        ("chores.yml", "cli,layers,test-support"),
+        (".github/workflows/ci.yml", "cli,layers,test-support"),
+        (".github/workflows/release.yml", "cli,layers"),
     ] {
+        let expected =
+            format!("-- cargo test --locked --all-targets --features {features} -- --quiet");
         let text = std::fs::read_to_string(repo().join(name)).unwrap();
         let runs: Vec<&str> = text
             .lines()
@@ -672,14 +673,17 @@ fn the_debug_tier_prints_progress_not_one_line_per_test() {
         assert!(!runs.is_empty(), "{name} runs no debug tier");
         for run in runs {
             // chores.yml quotes the whole command.
-            if !run.trim_end().trim_end_matches('\'').ends_with(expected) {
-                listing.push(format!("{name}: {}", run.trim()));
+            if !run.trim_end().trim_end_matches('\'').ends_with(&expected) {
+                listing.push(format!(
+                    "{name}: {} (expected suffix {expected})",
+                    run.trim()
+                ));
             }
         }
     }
     assert!(
         listing.is_empty(),
-        "these debug tiers list every test instead of ending `{expected}`:\n{}",
+        "these debug tiers changed their feature set or quiet flag:\n{}",
         listing.join("\n")
     );
 }
@@ -693,7 +697,7 @@ fn the_release_tier_prints_progress_not_one_line_per_test() {
     // that test-floor.sh counts.
     let chores = std::fs::read_to_string(repo().join("chores.yml")).unwrap();
     let release = std::fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
-    let expected = "scripts/tier.sh \"test (release)\" release 1000 60000 -- cargo test --locked --profile test-opt --all-targets --features cli,layers -- --quiet";
+    let expected = "scripts/tier.sh \"test (release)\" release 1000 60000 -- cargo test --locked --profile test-opt --all-targets --features cli,layers,test-support -- --quiet";
     assert!(
         chores.contains(expected),
         "chores.yml's release tier lists every test: {expected}"

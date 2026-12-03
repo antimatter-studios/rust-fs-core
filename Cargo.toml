@@ -49,14 +49,12 @@ cli = ["dep:clap", "dep:clap_complete", "dep:clap_mangen", "dep:sha2", "dep:same
 layers = ["dep:serde", "dep:sha2"]
 
 # Helpers for driver tests.
-test-support = []
+test-support = ["dep:rustix", "dep:sha2", "dep:windows-sys"]
 
 [dependencies]
-# All of them only under `cli`. For clap's three, no derive: the builder
-# API keeps each tool's command a function the man pages and completions
-# can be made from, and the feature set is the one every tool in the family
-# was already built with, so moving the plumbing here changes no tool's
-# --help. `string` lets a default come from a constant rather than a literal.
+# CLI parsing and help dependencies. The builder API lets each tool share its
+# command tree with man pages and completions. Their MIT/Apache-2.0 licenses
+# are already used in the family. The string feature supports version text.
 clap = { version = "4.5", optional = true, default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string"] }
 clap_complete = { version = "4.5", optional = true }
 clap_mangen = { version = "0.2", optional = true }
@@ -68,6 +66,8 @@ serde = { version = "1.0", optional = true, features = ["derive"] }
 serde_json = { version = "1.0", optional = true }
 
 [target.'cfg(unix)'.dependencies]
+# Sparse extent and reflink operations for disk-backed test images.
+rustix = { version = "1.1.5", optional = true, features = ["fs"] }
 # MIT/Apache-2.0; host attribute calls are absent from default library builds.
 xattr = { version = "1.6.1", optional = true, default-features = false }
 # MIT/Apache-2.0; handlers only set an atomic flag, never perform cleanup.
@@ -77,6 +77,9 @@ signal-hook = { version = "0.3.18", optional = true, default-features = false }
 # File identity on Windows uses open handles, volume IDs and file indexes.
 # MIT/Unlicense; optional so the default framework stays dependency-free.
 same-file = { version = "1.0.6", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
 # YAML parser for tests/ci_acknowledges_the_privilege_gap.rs, which reads
