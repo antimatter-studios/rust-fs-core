@@ -22,7 +22,7 @@ exclude = ["fuzz"]
 former-name = "am-fs-core"
 
 [package.metadata.docs.rs]
-features = ["cli", "layers"]
+features = ["cli", "layers", "test-support"]
 
 [lib]
 # Published as `rust-fs-core` (the repository's name; `am-fs-core` up to
@@ -47,6 +47,9 @@ cli = ["dep:clap", "dep:clap_complete", "dep:clap_mangen", "dep:sha2", "dep:same
 # SHA-256; both MIT/Apache-2.0, both already behind `cli`. Opt-in like `cli`,
 # so the default build and every static library still gain nothing.
 layers = ["dep:serde", "dep:sha2"]
+
+# Helpers for driver tests.
+test-support = []
 
 [dependencies]
 # All of them only under `cli`. For clap's three, no derive: the builder
