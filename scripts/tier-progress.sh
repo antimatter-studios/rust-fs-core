@@ -15,7 +15,8 @@
 # the build phase after a `Compiling` line, counted against the packages in the
 # caller's Cargo.lock, and in the test phase after a `running N tests` line. The
 # tests done, passing or quiet, are counted against the total of the binaries
-# STARTED SO FAR, so that total grows as binaries start.
+# STARTED SO FAR, unless the tier recorded a preflight total in its metadata.
+# An ended tier uses the log to report what actually ran.
 #
 # THE ETA uses the last passing run's durations when tier.sh has recorded them in
 # tmp/logs/TIER.history (`--record`): in the test phase, the time that run still
@@ -140,7 +141,7 @@ record() {
 
 report() {
     local meta="$1" name log history started max pid ended status now lines failed p state elapsed eta
-    local seen phase amount unit crates at=0 whole=0 source=""
+    local seen phase amount unit crates planned at=0 whole=0 source=""
     name="$(basename "$meta" .meta)"
     log="$LOGS/$name.log"
     history="$LOGS/$name.history"
@@ -163,10 +164,19 @@ report() {
     # libtest's --quiet. A binary's `test result: FAILED.` line is neither.
     failed="$(value "$seen" failed)"
     phase="$(value "$seen" phase)"
+    planned="$(field "$meta" tests_total)"
+    if [ -z "$ended" ] && [[ "$planned" =~ ^[0-9]+$ ]]; then
+        phase="test"
+    else
+        planned=0
+    fi
     case "$phase" in
         test)
             amount="$(value "$seen" 'done')"
             max="$(value "$seen" total)"
+            amount="${amount:-0}"
+            max="${max:-0}"
+            [ "$planned" -le "$max" ] || max="$planned"
             unit=tests
             ;;
         build)

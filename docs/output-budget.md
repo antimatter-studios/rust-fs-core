@@ -128,6 +128,24 @@ also provide the runtime wrapper. Until then, the direction stays explicit:
 core owns the script, drivers own their tier policy, and harnesses only receive
 the staged runtime material.
 
+## Reading a running Cargo tier
+
+From the checkout running the tier, use `bash scripts/tier.sh progress [LOG-NAME]`.
+The debug and release chores set `FS_CORE_TIER_PRECOUNT=1`. With a direct
+`cargo test` command that selects libtest binaries explicitly, for example
+`--all-targets`, the tier builds with `--no-run` and lists the selected tests
+with `-- --list` before execution. The listing and run reuse the same Cargo
+target directory. The listing is counted as a stream, and only its total
+goes into the tier's metadata. The log still contains the build and actual
+test output, and the budget applies to that log. Its `Finished` line is the
+run's own, so the time on it does not include the build.
+
+Enable the preflight for standard libtest harnesses with Cargo's normal text
+output. If the total is unavailable, progress counts tests as their binaries
+start. Coverage commands, custom harnesses, and doctest runs can use the
+same reader with the running total. The completed line reads the actual
+count and elapsed time from the run.
+
 ## Why the wrapper did not move into the shared CI tooling (#156)
 
 The same kind of duplication was ended one layer up: `tests/ci_aggregate_gate.rs`
