@@ -55,6 +55,7 @@ mod transfer_progress;
 mod transfer_sparse;
 mod transfer_sparse_commands;
 mod transfer_tree;
+mod transfer_tree_pages;
 mod transfer_xattr;
 
 #[path = "support/bounded.rs"]
