@@ -12,6 +12,9 @@ export GIT_CONFIG_COUNT=2
 export GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/repo
 export GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1='/repo/tmp/*'
 export RUNNER_OS=Linux CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1
+# The guest's disk is thrown away after the run. Line tables were 45% of the library's
+# test build (227 MB with them, 124 MB without), all of it written to the host's SSDs.
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash /repo/.github/actions/zfs-guest/test-runner.sh"
 # Use the guest-local disk for Cargo and keep the transcript and HTML report
 # in the shared checkout, where the host's artifact steps can read them.
