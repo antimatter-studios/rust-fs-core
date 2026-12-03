@@ -40,7 +40,6 @@ unsafe impl GlobalAlloc for Counted {
 static ALLOCATOR: Counted = Counted;
 
 /// The most bytes `work` held at once on this thread.
-#[cfg(feature = "layers")]
 pub(crate) fn heap_peak(work: impl FnOnce()) -> usize {
     HEAP.with(|h| h.set((true, 0, 0)));
     work();
