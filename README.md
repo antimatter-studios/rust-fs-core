@@ -115,6 +115,46 @@ Block-layer utilities — `rust-disk-partitions` (GPT/MBR probe); future
 LUKS, LVM and MD-RAID layers. Same trait, opposite direction: consumes a
 `BlockRead` to expose slices of it.
 
+## Disk images in driver tests
+
+Enable Core's `test-support` feature in the driver's dev-dependencies. Pass an
+existing disk-backed scratch directory from the test harness. The image is
+sparse and its path stays live while a volume clone or an open device owns it.
+
+```rust
+use fs_core::test_support::{digest, first_difference, FileVolume};
+use fs_core::BlockDevice;
+
+fn mutation_case(scratch: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let image = FileVolume::new_sparse(scratch, 64 << 20)?;
+    let writer = image.open_device()?;
+    writer.write_at(4096, b"header")?;
+    writer.flush()?;
+    assert_eq!(writer.save_requests(), 1);
+    drop(writer);
+
+    let clean = image.open_read()?;
+    let case = image.fork()?;
+    case.write_at(4097, &[0])?;
+    assert_eq!(first_difference(&clean, &case)?, Some(4097));
+    assert_ne!(digest(&clean)?, digest(&case)?);
+    Ok(())
+}
+```
+
+Use `snapshot` or `FileVolume::snapshot_from` when a native tool needs a private
+image path. Finish writes through any write-back caches before taking a
+snapshot. For conformance tests, pass the read-only device to `SourceDriver`
+and use Core's `Overlay` for a few small patches. Use `fork` for larger mutation
+sweeps and keep the base fixed until the cases have closed.
+
+Device flushes count requests by default. Keep real saves for power-loss,
+writeback and recovery tests whose verdict depends on persistence, and native
+tools that require bytes settled before inspecting or detaching an image.
+Use `open_durable_device` for those cases. A native child or direct file handle
+makes its own saves. Existing Linux `count_saves!()` and `Saves` cover
+path-scoped application saves in the same process.
+
 ## Layout
 
 ```
@@ -135,7 +175,7 @@ src/
   cli.rs              the tools' shared plumbing (feature `cli`), and in cli/:
                       dispatch, version, doctor, output, docs, family, transfer
   test_support.rs     driver test helpers (feature `test-support`)
-  test_support/saves.rs  folder-scoped counter for forced saves
+  test_support/       sparse images, snapshots, bounded forks and save counters
 tests/
   cache.rs            CachingDevice + interop tests
 .github/actions/

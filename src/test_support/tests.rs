@@ -1,0 +1,131 @@
+use super::*;
+use crate::{BlockDevice, BlockRead};
+
+fn scratch() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
+#[test]
+fn the_image_lives_until_the_last_handle_closes() {
+    let volume = FileVolume::new_sparse(&scratch(), 8 << 30).unwrap();
+    let path = volume.path().to_owned();
+    let writer = volume.open_device().unwrap();
+    let reader = volume.open_read().unwrap();
+    let mut bytes = [1; 16];
+    drop(volume);
+    assert!(path.exists());
+    reader.read_at((8 << 30) - 16, &mut bytes).unwrap();
+    assert_eq!(bytes, [0; 16]);
+    writer.write_at(14, b"disk").unwrap();
+    writer.flush().unwrap();
+    writer.flush().unwrap();
+    assert_eq!(writer.save_requests(), 2);
+    drop(writer);
+    reader.read_at(14, &mut bytes[..4]).unwrap();
+    assert_eq!(&bytes[..4], b"disk");
+    drop(reader);
+    assert!(!path.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tmpfs_is_refused_before_creating_a_file() {
+    let error = FileVolume::new_sparse(std::path::Path::new("/dev/shm"), 0).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    assert!(error.to_string().contains("disk-backed"));
+    assert!(error.to_string().contains("tmpfs"));
+}
+
+#[test]
+fn snapshots_are_independent_and_compare_reports_the_first_byte() {
+    let base = FileVolume::new_sparse(&scratch(), (64 << 20) + 1).unwrap();
+    let writer = base.open_device().unwrap();
+    writer.write_at(65534, b"abcd").unwrap();
+    writer.write_at(64 << 20, b"!").unwrap();
+    let copy = base.snapshot().unwrap();
+    let left = base.open_read().unwrap();
+    let right = copy.open_read().unwrap();
+    assert_eq!(first_difference(&left, &right).unwrap(), None);
+    assert_eq!(digest(&left).unwrap(), digest(&right).unwrap());
+    writer.write_at(65537, b"X").unwrap();
+    assert_eq!(first_difference(&left, &right).unwrap(), Some(65537));
+    assert_ne!(digest(&left).unwrap(), digest(&right).unwrap());
+    let short = FileVolume::new_sparse(&scratch(), 0).unwrap();
+    assert_eq!(
+        first_difference(&right, &short.open_read().unwrap()).unwrap(),
+        Some(0)
+    );
+}
+
+#[test]
+fn empty_sha256_matches_the_standard_vector() {
+    let volume = FileVolume::new_sparse(&scratch(), 0).unwrap();
+    assert_eq!(
+        digest(&volume.open_read().unwrap()).unwrap(),
+        [
+            0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
+            0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
+            0x78, 0x52, 0xb8, 0x55,
+        ],
+    );
+}
+
+#[test]
+fn forks_spill_only_changed_pages_and_keep_zero_overrides() {
+    let length = (8 << 30) + 17;
+    let base = FileVolume::new_sparse(&scratch(), length).unwrap();
+    let writer = base.open_device().unwrap();
+    writer.write_at(4094, b"abcd").unwrap();
+    writer.write_at(length - 17, &[9; 17]).unwrap();
+    drop(writer);
+
+    let fork = base.fork().unwrap();
+    let clean = base.fork().unwrap();
+    fork.write_at(4095, b"\0\0X").unwrap();
+    fork.write_at(4097, b"YZ").unwrap();
+    let mut bytes = [0; 5];
+    fork.read_at(4094, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"a\0\0YZ");
+    clean.read_at(4094, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"abcd\0");
+
+    for page in 2..258 {
+        fork.write_at(page * 4096 + 127, &[3]).unwrap();
+    }
+    fork.write_at(length - 17, &[0; 17]).unwrap();
+    fork.write_at(length - 4, &[8; 3]).unwrap();
+    fork.write_at(length - 3, &[0; 2]).unwrap();
+    let mut tail = [0; 17];
+    fork.read_at(length - 17, &mut tail).unwrap();
+    assert_eq!(tail, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0]);
+    clean.read_at(length - 17, &mut tail).unwrap();
+    assert_eq!(tail, [9; 17]);
+    assert!(fork.write_at(length - 1, &[1, 2]).is_err());
+    fork.flush().unwrap();
+    assert_eq!(fork.save_requests(), 1);
+    fork.assert_storage_bounds(258);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+crate::count_saves!();
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn only_durable_handles_forward_flush_to_the_filesystem() {
+    let volume = FileVolume::new_sparse(&scratch(), 4096).unwrap();
+    let saves = saves::Saves::in_folder(volume.path().parent().unwrap());
+    let buffered = volume.open_device().unwrap();
+    buffered.flush().unwrap();
+    saves.expect::<&str>(&[]);
+    let durable = volume.open_durable_device().unwrap();
+    durable.flush().unwrap();
+    saves.expect(&["disk.img"]);
+    assert_eq!(buffered.save_requests(), 1);
+    assert_eq!(durable.save_requests(), 1);
+}

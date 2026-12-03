@@ -272,6 +272,7 @@ mod macos {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    #[cfg(not(feature = "test-support"))]
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -325,8 +326,11 @@ mod linux {
     }
 
     struct Loop {
-        dir: PathBuf,
         dev: String,
+        #[cfg(not(feature = "test-support"))]
+        dir: PathBuf,
+        #[cfg(feature = "test-support")]
+        _image: fs_core::test_support::FileVolume,
     }
 
     impl Drop for Loop {
@@ -335,15 +339,42 @@ mod linux {
                 .args(["-d", &self.dev])
                 .output()
                 .ok();
+            #[cfg(not(feature = "test-support"))]
             std::fs::remove_dir_all(&self.dir).ok();
         }
     }
 
     fn attach() -> Loop {
-        let dir = std::env::temp_dir().join(format!("fs_core_loop_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create the fixture directory");
-        let img = dir.join("raw.img");
-        std::fs::write(&img, vec![0xABu8; IMAGE_BYTES as usize]).expect("write the raw image");
+        use fs_core::BlockDevice;
+
+        #[cfg(feature = "test-support")]
+        let image =
+            fs_core::test_support::FileVolume::new_sparse(&std::env::temp_dir(), IMAGE_BYTES)
+                .expect("create the sparse backing image");
+        #[cfg(feature = "test-support")]
+        let (img, device) = (image.path().to_owned(), image.open_device());
+
+        #[cfg(not(feature = "test-support"))]
+        let (dir, img, device) = {
+            let dir = std::env::temp_dir().join(format!("fs_core_loop_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("create the fixture directory");
+            let img = dir.join("raw.img");
+            std::fs::File::create(&img)
+                .unwrap()
+                .set_len(IMAGE_BYTES)
+                .unwrap();
+            let device = FileDevice::open_rw(&img);
+            (dir, img, device)
+        };
+
+        // Include data at the far end. The oracle measures the logical
+        // device span even though most of the backing image is a hole.
+        let device = device.expect("open the raw image");
+        let marker = [0xAB; 4096];
+        device
+            .write_at(IMAGE_BYTES - marker.len() as u64, &marker)
+            .expect("write the far end of the raw image");
+        drop(device);
 
         let out = Command::new("losetup")
             .args(["--find", "--show", img.to_str().expect("path is utf-8")])
@@ -359,7 +390,13 @@ mod linux {
             dev.starts_with("/dev/loop"),
             "losetup named {dev:?} rather than a loop device"
         );
-        Loop { dir, dev }
+        Loop {
+            dev,
+            #[cfg(not(feature = "test-support"))]
+            dir,
+            #[cfg(feature = "test-support")]
+            _image: image,
+        }
     }
 
     /// THE WITNESS on Linux. Same assertion, different mechanism behind
