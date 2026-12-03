@@ -144,6 +144,11 @@ tests/
 
 ## The CI gate, and the chore installer
 
+**`scripts/nosync-run.sh`** runs a cargo command whose test programs, and what they
+start, force nothing to the disk (Linux only). It is only for tests that start
+command-line tools and prove nothing about a save; the script says what a repository
+must keep.
+
 The one required check is `ci-ok`, and it stands for every job — see
 `.github-guard`, which argues why at length. What holds that true is
 **`scripts/core.sh ci-gate`**, run by the `fmt` job: the gate workflow must run on
