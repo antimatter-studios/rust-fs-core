@@ -514,6 +514,10 @@ jobs:
     name: msrv (Rust 1.89)
     needs: msrv-gate
     runs-on: ${{ needs.msrv-gate.outputs.runner }}
+    env:
+      # The cache calls bare rustc, so override the development toolchain
+      # from rust-toolchain.toml for every step in this job.
+      RUSTUP_TOOLCHAIN: "1.89.0"
     steps:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
