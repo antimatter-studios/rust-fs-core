@@ -265,7 +265,7 @@ tasks:
   test:debug:
     desc: Debug-profile suite, including every target
     cmds:
-      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet'
+      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet'
       - 'bash scripts/core.sh test-floor debug 488'
       - 'bash scripts/transfer-floors.sh debug'
       - 'bash scripts/tier-outcomes.sh debug'
@@ -324,7 +324,7 @@ tasks:
     cmds:
       # link-dead-code: without it llvm-cov warns of mismatched data and
       # leaves those functions out of the report (#443).
-      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
+      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
       - 'bash scripts/core.sh test-floor coverage 488'
       - 'bash scripts/transfer-floors.sh coverage'
       - 'bash scripts/tier-outcomes.sh coverage'
