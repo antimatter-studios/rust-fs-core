@@ -107,15 +107,15 @@ pub(super) const GONE_RETRIES: usize = 3;
 ///
 /// A volume can go between the listing and the question (a virtual disk detached by
 /// another process): a volume that is gone cannot hold the image. So when `ask` says a
-/// volume is gone, the volumes are listed again, and a volume that two listings in a row
-/// no longer name is left out; one that comes back in a later listing is asked again. One still named is asked again, at most [`GONE_RETRIES`] times,
-/// and then the error stands. Any other error stands at once: a volume that cannot be
-/// asked about is not one that is not there.
-pub(super) fn snapshot<L, A>(mut list: L, mut ask: A) -> io::Result<Vec<Volume>>
-where
-    L: FnMut() -> io::Result<Vec<String>>,
-    A: FnMut(String) -> io::Result<Volume>,
-{
+/// volume is gone, wait for the volume list to catch up and list again. A volume missing
+/// from two consecutive listings is left out. A volume that reappears is asked again.
+/// A volume still listed is asked again up to [`GONE_RETRIES`] times before returning
+/// its error. Errors outside the gone-volume cases are returned immediately.
+pub(super) fn snapshot(
+    mut list: impl FnMut() -> io::Result<Vec<String>>,
+    mut ask: impl FnMut(String) -> io::Result<Volume>,
+    mut wait_before_relisting: impl FnMut(),
+) -> io::Result<Vec<Volume>> {
     use std::collections::BTreeMap;
     let mut volumes = Vec::new();
     let mut seen = BTreeSet::new();
@@ -136,6 +136,7 @@ where
         if gone.is_empty() {
             return Ok(volumes);
         }
+        wait_before_relisting();
         let mut listed = list()?;
         // Two listings in a row must lack a volume before it is left out: one can be
         // taken while the volume is between two states.
@@ -480,7 +481,9 @@ mod probe {
     /// Every volume of the host, a volume that has gone in the meantime left out (see
     /// [`super::snapshot`]).
     fn volumes() -> io::Result<Vec<Volume>> {
-        super::snapshot(volume_names, volume)
+        super::snapshot(volume_names, volume, || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        })
     }
 
     fn volume_names() -> io::Result<Vec<String>> {
@@ -947,6 +950,7 @@ mod tests {
                         )),
                     }
                 },
+                || {},
             )
             .map(|volumes| volumes.into_iter().map(|v| v.name).collect())
         }
@@ -1080,6 +1084,34 @@ mod tests {
     }
 
     #[test]
+    fn a_detached_volume_can_remain_listed_until_windows_catches_up() {
+        let waits = std::cell::Cell::new(0);
+        let volumes = snapshot(
+            || {
+                let mut names = vec![A.to_owned()];
+                if waits.get() < GONE_RETRIES {
+                    names.push(B.to_owned());
+                }
+                Ok(names)
+            },
+            |name| {
+                if name == B {
+                    return Err(query_error(
+                        format!("GetVolumeInformationW {name}"),
+                        io::Error::from_raw_os_error(55),
+                    ));
+                }
+                Ok(volume(&name, &[1], &[r"G:\"], false))
+            },
+            || waits.set(waits.get() + 1),
+        )
+        .unwrap();
+        assert_eq!(waits.get(), GONE_RETRIES);
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].name, A);
+    }
+
+    #[test]
     fn an_error_listing_the_volumes_again_stands() {
         let calls = std::cell::Cell::new(0);
         let result = snapshot(
@@ -1092,6 +1124,7 @@ mod tests {
                 }
             },
             |name| Err(query_error(name, gone())),
+            || {},
         );
         assert!(result.unwrap_err().to_string().contains("FindFirstVolumeW"));
     }
