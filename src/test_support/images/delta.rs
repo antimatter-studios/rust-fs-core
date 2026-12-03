@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn restoring_a_resident_page_releases_its_slot_immediately() {
         let _serial = RESIDENT_TEST.lock().unwrap();
-        let volume = FileVolume::new_sparse(&std::env::temp_dir(), 64 << 20).unwrap();
+        let volume = FileVolume::new_sparse(&super::super::tests::scratch(), 64 << 20).unwrap();
         let writer = volume.open_device().unwrap();
         writer.write_at(123, b"base").unwrap();
         drop(writer);
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn resident_pages_are_limited_across_forks_and_released_on_drop() {
         let _serial = RESIDENT_TEST.lock().unwrap();
-        let volume = FileVolume::new_sparse(&std::env::temp_dir(), 64 << 20).unwrap();
+        let volume = FileVolume::new_sparse(&super::super::tests::scratch(), 64 << 20).unwrap();
         let count = PAGES_PER_PROCESS / PAGES_PER_CASE + 1;
         let start = std::sync::Barrier::new(count);
         let forks = std::thread::scope(|scope| {

@@ -20,7 +20,7 @@ impl FileVolume {
             ));
         }
         let volume = Self::reserve(root)?;
-        if !try_clone(&source, volume.path())? {
+        if !try_clone(&source, volume.path(), metadata.len())? {
             // A clone attempt can leave a partly populated destination.
             match fs::remove_file(volume.path()) {
                 Ok(()) => {}
@@ -47,8 +47,9 @@ fn clone_unavailable(error: rustix::io::Errno) -> bool {
     target_os = "linux",
     not(any(target_arch = "sparc", target_arch = "sparc64"))
 ))]
-fn try_clone(source: &File, path: &Path) -> io::Result<bool> {
-    let dest = create_sparse(path, 0)?;
+fn try_clone(source: &File, path: &Path, len: u64) -> io::Result<bool> {
+    // Check the destination's sparse span even when an overlay hides its backing path.
+    let dest = create_sparse(path, len)?;
     match rustix::fs::ioctl_ficlone(&dest, source) {
         Ok(()) => Ok(true),
         Err(error) if clone_unavailable(error) => Ok(false),
@@ -57,22 +58,29 @@ fn try_clone(source: &File, path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn try_clone(source: &File, path: &Path) -> io::Result<bool> {
+fn try_clone(source: &File, path: &Path, _len: u64) -> io::Result<bool> {
     use rustix::fs::{fclonefileat, CloneFlags, CWD};
-    use std::os::unix::fs::PermissionsExt;
 
     match fclonefileat(source, CWD, path, CloneFlags::NOOWNERCOPY) {
         Ok(()) => {
-            let mut permissions = source.metadata()?.permissions();
-            if permissions.mode() & 0o200 == 0 {
-                permissions.set_mode(permissions.mode() | 0o200);
-                fs::set_permissions(path, permissions)?;
-            }
+            restore_clone_access(path)?;
             Ok(true)
         }
         Err(error) if clone_unavailable(error) => Ok(false),
         Err(error) => Err(error.into()),
     }
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn restore_clone_access(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = fs::metadata(path)?.permissions();
+    if permissions.mode() & 0o600 != 0o600 {
+        permissions.set_mode(permissions.mode() | 0o600);
+        fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
 }
 
 #[cfg(not(any(
@@ -82,7 +90,7 @@ fn try_clone(source: &File, path: &Path) -> io::Result<bool> {
     ),
     target_os = "macos"
 )))]
-fn try_clone(_source: &File, _path: &Path) -> io::Result<bool> {
+fn try_clone(_source: &File, _path: &Path, _len: u64) -> io::Result<bool> {
     Ok(false)
 }
 
@@ -317,10 +325,26 @@ mod tests {
         assert!(!clone_unavailable(Errno::ACCESS));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_private_clone_grants_its_owner_read_and_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let volume = FileVolume::new_sparse(&super::super::tests::scratch(), 4096).unwrap();
+        fs::set_permissions(volume.path(), fs::Permissions::from_mode(0o040)).unwrap();
+        restore_clone_access(volume.path()).unwrap();
+        assert_eq!(
+            fs::metadata(volume.path()).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        volume.open_read().unwrap();
+        volume.open_device().unwrap();
+    }
+
     #[test]
     fn fallback_writes_only_nonzero_blocks_and_keeps_the_tail() {
         let len = (128 << 20) + 1;
-        let root = std::env::temp_dir();
+        let root = super::super::tests::scratch();
         let base = FileVolume::new_sparse(&root, len).unwrap();
         let copy = FileVolume::new_sparse(&root, len).unwrap();
         let writer = base.open_device().unwrap();

@@ -348,9 +348,11 @@ mod linux {
         use fs_core::BlockDevice;
 
         #[cfg(feature = "test-support")]
-        let image =
-            fs_core::test_support::FileVolume::new_sparse(&std::env::temp_dir(), IMAGE_BYTES)
-                .expect("create the sparse backing image");
+        let image = fs_core::test_support::FileVolume::new_sparse(
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            IMAGE_BYTES,
+        )
+        .expect("create the sparse backing image");
         #[cfg(feature = "test-support")]
         let (img, device) = (image.path().to_owned(), image.open_device());
 

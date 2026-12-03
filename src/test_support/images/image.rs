@@ -20,8 +20,9 @@ impl FileVolume {
     }
 
     /// The image path. Keep a volume or device alive while external tools use
-    /// it. External writers must close before calling `fork` and leave the
-    /// image untouched until every fork closes.
+    /// it. Preserve its length when writing through the path. External
+    /// writers must close before calling `fork` and leave the image
+    /// untouched until every fork closes.
     pub fn path(&self) -> &Path {
         &self.0.path
     }
@@ -178,7 +179,7 @@ impl Drop for Scratch {
     }
 }
 
-/// A leased image handle implementing Core's regular block device contract.
+/// A leased handle to a fixed-length test image.
 pub struct ImageDevice {
     // Drop the OS handle before trying to remove its directory on Windows.
     device: FileDevice,
@@ -227,14 +228,6 @@ impl BlockDevice for ImageDevice {
     fn is_writable(&self) -> bool {
         self.device.is_writable()
     }
-
-    fn set_len(&self, len: u64) -> Result<()> {
-        self.device.set_len(len)
-    }
-
-    fn can_grow(&self) -> bool {
-        self.device.can_grow()
-    }
 }
 
 pub(super) fn create_sparse(path: &Path, len: u64) -> io::Result<File> {
@@ -278,15 +271,14 @@ pub(super) use super::snapshot::windows::allocated_bytes;
 
 #[cfg(target_os = "linux")]
 fn verify_root(path: &Path) -> io::Result<()> {
-    verify_linux_root(path, 8)
+    verify_linux_root(path, &File::open(path)?, 8)
 }
 
 #[cfg(target_os = "linux")]
-fn verify_linux_root(path: &Path, overlays_left: usize) -> io::Result<()> {
+fn verify_linux_root(path: &Path, dir: &File, overlays_left: usize) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
-    let dir = File::open(path)?;
-    let fs = rustix::fs::fstatfs(&dir)?;
+    let fs = rustix::fs::fstatfs(dir)?;
     // A bind mount reports the underlying type. OverlayFS reports its own
     // type, so verify the upper directory which will receive the writes.
     match fs.f_type as u32 {
@@ -306,12 +298,36 @@ fn verify_linux_root(path: &Path, overlays_left: usize) -> io::Result<()> {
                 .find_map(|line| line.strip_prefix("mnt_id:"))
                 .and_then(|id| overlay_upper(&mounts, id.trim().as_bytes()))
                 .ok_or_else(|| unsupported_root(path, "overlay upper directory is unknown"))?;
-            verify_linux_root(&upper, overlays_left - 1).map_err(|error| {
-                unsupported_root(path, format_args!("overlay backing {}: {error}", upper.display()))
-            })
+            verify_overlay_upper(path, &upper, overlays_left - 1)
         }
         magic => Err(unsupported_root(path, format_args!("filesystem magic {magic:#x}"))),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_overlay_upper(path: &Path, upper: &Path, overlays_left: usize) -> io::Result<()> {
+    let result = match File::open(upper) {
+        Ok(dir) => verify_linux_root(upper, &dir, overlays_left),
+        // A container can see the mount's upperdir name without access to
+        // the host path. In that case create_sparse checks the actual file.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    };
+    result.map_err(|error| {
+        unsupported_root(
+            path,
+            format_args!("overlay backing {}: {error}", upper.display()),
+        )
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -401,10 +417,22 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn overlay_upper_hidden_by_the_mount_namespace_defers_to_the_sparse_probe() {
+        let volume = FileVolume::new_sparse(&super::super::tests::scratch(), 4096).unwrap();
+        let hidden = volume.path().with_file_name("host-only-upper");
+        verify_overlay_upper(volume.root(), &hidden, 7).unwrap();
+        let probed = volume.path().with_file_name("sparse-probe");
+        create_sparse(&probed, 64 << 20).unwrap();
+        let error = verify_overlay_upper(volume.root(), Path::new("/dev/shm"), 7).unwrap_err();
+        assert!(error.to_string().contains("tmpfs"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn cleanup_failure_is_reported() {
-        let volume = FileVolume::new_sparse(&std::env::temp_dir(), 4096).unwrap();
+        let volume = FileVolume::new_sparse(&super::super::tests::scratch(), 4096).unwrap();
         let directory = volume.path().parent().unwrap().to_owned();
         fs::remove_dir_all(&directory).unwrap();
         File::create(&directory).unwrap();

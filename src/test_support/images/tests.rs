@@ -1,8 +1,13 @@
 use super::*;
 use crate::{BlockDevice, BlockRead};
 
-fn scratch() -> std::path::PathBuf {
-    std::env::temp_dir()
+pub(super) fn scratch() -> std::path::PathBuf {
+    // Cargo puts this executable in the runner's build target directory.
+    std::env::current_exe()
+        .expect("locate the test executable")
+        .parent()
+        .expect("test executable has a parent directory")
+        .to_owned()
 }
 
 #[test]
@@ -219,4 +224,29 @@ fn cleanup_failure_names_a_windows_handle_that_blocks_deletion() {
         .contains(&*path.parent().unwrap().to_string_lossy()));
     drop(blocking);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn managed_handles_share_a_fixed_image_length() {
+    let image = FileVolume::new_sparse(&scratch(), 4096).unwrap();
+    let reader = image.open_read().unwrap();
+    let writer = image.open_device().unwrap();
+    let second = image.open_durable_device().unwrap();
+
+    assert!(
+        writer.set_len(8192).is_err(),
+        "managed growth must be refused"
+    );
+    assert!(second.set_len(1).is_err(), "managed shrink must be refused");
+    assert!(!writer.can_grow());
+    assert!(!second.can_grow());
+    assert!(writer.write_at(4096, &[1]).is_err());
+    second.write_at(4095, &[2]).unwrap();
+    let mut last = [0];
+    reader.read_at(4095, &mut last).unwrap();
+    assert_eq!(last, [2]);
+    assert_eq!(reader.size_bytes(), 4096);
+    assert_eq!(writer.size_bytes(), 4096);
+    assert_eq!(second.size_bytes(), 4096);
+    assert_eq!(std::fs::metadata(image.path()).unwrap().len(), 4096);
 }

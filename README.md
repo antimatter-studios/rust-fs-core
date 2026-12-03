@@ -118,9 +118,10 @@ LUKS, LVM and MD-RAID layers. Same trait, opposite direction: consumes a
 ## Disk images in driver tests
 
 Enable Core's `test-support` feature in the driver's dev-dependencies. Pass an
-existing disk-backed scratch directory from the test harness. On Linux an
-overlay mount qualifies when its upper directory can be verified as
-disk-backed. The image is sparse and its path stays live while a volume clone
+existing disk-backed scratch directory from the test harness, such as a
+directory under Cargo's build target. If a Linux overlay hides its upper
+directory, the helper checks that the image extends sparsely on the mount.
+The image has a fixed length, and its path stays live while a volume clone
 or an open device owns it.
 
 ```rust
