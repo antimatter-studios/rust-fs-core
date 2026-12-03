@@ -235,7 +235,23 @@ fn a_budget_that_is_not_a_whole_number_stops_before_the_command_runs() {
             "1000000000000000",
         ] {
             let log = log_path("bad-budget.log");
-            let output = run(&["--log", &log, flag, bad, "--", "echo", "ran"], false);
+            let output = if bad == "5\n" {
+                // Git Bash on Windows can lose a newline in a native argument.
+                // Build it inside Bash and pass it to the script in the same process.
+                Command::new(bash())
+                    .current_dir(repo())
+                    .args([
+                        "-c",
+                        r#"source scripts/output-budget.sh --log "$1" "$2" $'5\n' -- echo ran"#,
+                        "output-budget-newline",
+                        &log,
+                        flag,
+                    ])
+                    .output()
+                    .expect("run the output-budget wrapper with a newline in the budget")
+            } else {
+                run(&["--log", &log, flag, bad, "--", "echo", "ran"], false)
+            };
             let terminal = printed(&output);
             assert_eq!(output.status.code(), Some(2), "{flag} {bad:?}: {terminal}");
             assert!(
