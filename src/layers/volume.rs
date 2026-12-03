@@ -28,6 +28,12 @@ pub enum ApiError {
     IsADirectory(String),
     /// A read names bytes outside the volume, or an unrepresentable range.
     Bounds { offset: u64, length: u64, size: u64 },
+    /// A directory cursor the volume did not issue for that directory.
+    InvalidCursor,
+    /// The driver returned a directory page that breaks
+    /// [`FileAPI::read_dir_page`](super::FileAPI::read_dir_page)'s contract;
+    /// the text says how.
+    InvalidPage(&'static str),
     /// The caller's output sink failed.
     Sink(io::Error),
 }
@@ -47,6 +53,8 @@ impl fmt::Display for ApiError {
                 formatter,
                 "{length} byte(s) at {offset} lie outside the {size}-byte volume"
             ),
+            Self::InvalidCursor => formatter.write_str("not a cursor of this directory"),
+            Self::InvalidPage(how) => write!(formatter, "invalid directory page: {how}"),
             Self::Sink(error) => write!(formatter, "output sink failed: {error}"),
         }
     }
