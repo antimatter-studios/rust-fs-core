@@ -257,7 +257,7 @@ tasks:
   test:debug:
     desc: Debug-profile suite, including every target
     cmds:
-      - 'AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet'
+      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet'
       - 'bash scripts/core.sh test-floor debug 488'
       - 'bash scripts/transfer-floors.sh debug'
 
@@ -275,16 +275,46 @@ tasks:
       - task: test:release
 
   prove:
-    desc: Run lint and every Linux CI tier, reporting all results
+    desc: Run the Linux CI checks on the host, reporting all results
+    # tests/scripts/test-prove-covers-ci.sh fails when a Linux job in ci.yml
+    # runs a command none of these tasks runs, or when a job on another
+    # platform is not listed here as not covered.
     cmds:
-      - bash scripts/prove.sh lint test:debug coverage
+      - >-
+        bash scripts/prove.sh
+        --not-covered "test / macos-latest"
+        --not-covered "test / windows-latest"
+        lint check:ci-gate test:scripts check:build check:package test:debug
+        check:doc coverage check:msrv check:semver
+
+  check:build:
+    desc: Build every target with the default features, as CI's test jobs do
+    cmds:
+      - cargo build --locked --all-targets
+
+  check:package:
+    desc: The published crate carries the family scripts
+    cmds:
+      - bash scripts/package-contents.sh
+
+  check:doc:
+    desc: Rustdoc with warnings denied (cargo doc exits 0 on warnings)
+    cmds:
+      - 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --features cli,layers'
+
+  check:msrv:
+    desc: Every feature builds on the oldest toolchain Cargo.toml declares
+    cmds:
+      # Idempotent: rustup installs the toolchain only when it is missing.
+      - rustup toolchain install 1.89.0 --profile minimal
+      - cargo +1.89.0 check --locked --all-features
 
   coverage:
     desc: Instrumented suite with the same 90% line-coverage gate as CI
     cmds:
       # link-dead-code: without it llvm-cov warns of mismatched data and
       # leaves those functions out of the report (#443).
-      - 'AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
+      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
       - 'bash scripts/core.sh test-floor coverage 488'
       - 'bash scripts/transfer-floors.sh coverage'
 
