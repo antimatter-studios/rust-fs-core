@@ -68,8 +68,15 @@ fi
 
 # A job gated on the event can drop a dispatch from the pipeline while every
 # check above still passes. None is gated that way today; one that needs to
-# be must extend this test to prove a dispatch still runs it.
-gated="$(grep -n '^ *if:.*github\.event_name' "$CI" || true)"
+# be must extend this test to prove a dispatch still runs it. The one
+# exception is the draft guard (owner, 2026-12-04), alone or as
+# `(guard) && always()`: it is false only for a draft pull request, so it is
+# true for every dispatch and skips the whole run of a draft, never one leg.
+draft_guard="github.event_name != 'pull_request' || !github.event.pull_request.draft"
+gated="$(grep -n '^ *if:.*github\.event_name' "$CI" | while IFS= read -r line; do
+    cond="${line#*:}"
+    [ "$cond" = "    if: $draft_guard" ] || [ "$cond" = "    if: ($draft_guard) && always()" ] || printf '%s\n' "$line"
+done)"
 if [ -z "$gated" ]; then
     ok "no job or step is gated on github.event_name"
 else
