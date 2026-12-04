@@ -28,7 +28,7 @@ pub mod primitive;
 pub mod salvage;
 pub mod volume;
 
-pub use file::{DirEntry, FileAPI, Metadata, NodeKind, Timestamp};
+pub use file::{DirCursor, DirEntry, DirPage, FileAPI, Metadata, NodeKind, Timestamp};
 pub use primitive::{PrimitiveAPI, Salvage, Structure, StructureRole};
 pub use salvage::{
     Candidate, CandidateKind, CandidateState, Capabilities, ClusterLayout, Damage, DamageKind,

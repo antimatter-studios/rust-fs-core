@@ -4,7 +4,7 @@
 #![cfg(feature = "layers")]
 
 #[path = "support/toyfs.rs"]
-mod toyfs;
+pub(crate) mod toyfs;
 
 use fs_core::layers::conformance::{self, Expected, Limits, Report};
 use fs_core::layers::{
@@ -51,6 +51,51 @@ fn a_conforming_driver_passes_every_layer() {
     // stored larger than it decodes to, and two units back to back (#462,
     // #463) -- and EROFS's tail in a shared fragment block.
     assert!(compared.detail.starts_with("9 compared"), "{cross}");
+}
+
+/// A driver that pages its directories itself conforms, and only then are its
+/// pages compared with its listings.
+#[test]
+fn a_driver_that_pages_directories_passes_every_layer() {
+    let checked = |volume: &ToyVolume| {
+        let report = conformance::check_healthy(volume, &expected(), &Limits::default());
+        report.assert_passed();
+        report
+            .checks
+            .iter()
+            .any(|check| check.name == "file.pages-match-listing")
+    };
+    assert!(checked(&open().with_pages()));
+    assert!(!checked(&open()));
+}
+
+/// Swapped handles are caught by identity where the files read alike, and by
+/// what they read where the driver's identities say nothing.
+#[test]
+fn swapped_paged_handles_are_caught_by_identity_and_by_contents() {
+    let problem = |bugs: &[Bug], first: &[u8], second: &[u8]| {
+        let mut builder = toyfs::Builder::new(16);
+        builder.file(2, "one", first);
+        builder.file(2, "two", second);
+        let mut volume = ToyVolume::open(Memory(builder.build()))
+            .unwrap()
+            .with_pages();
+        for bug in bugs {
+            volume = volume.with_bug(*bug);
+        }
+        let report = conformance::check_files(&volume, &[], &Limits::default());
+        report
+            .checks
+            .iter()
+            .find(|check| check.name == "file.pages-match-listing" && !check.passed)
+            .map(|check| check.detail.clone())
+            .unwrap_or_default()
+    };
+    let swapped = [Bug::PageHandlesSwapped];
+    assert!(problem(&swapped, b"a", b"a").contains("handle on another object"));
+    let blind = [Bug::PageHandlesSwapped, Bug::OneIdentity];
+    assert!(problem(&blind, b"a", b"b").contains("other contents"));
+    assert!(problem(&[], b"a", b"a").is_empty());
 }
 
 #[test]
@@ -112,6 +157,22 @@ fn each_defect_fails_its_check() {
         let volume = open().with_bug(bug);
         let report = conformance::check_healthy(&volume, &expected(), &Limits::default());
         assert!(!report.passed(), "{bug:?} passed");
+        assert_failed(&report, check);
+    }
+    let page_cases = [
+        (Bug::PageSkips, "file.pages-match-listing"),
+        (Bug::PageOverruns, "file.pages-match-listing"),
+        (Bug::PageNeverEnds, "file.pages-match-listing"),
+        (Bug::PageOverrunsAtThree, "file.pages-match-listing"),
+        (Bug::PagesReordered, "file.pages-match-listing"),
+        (Bug::PageHandlesSwapped, "file.pages-match-listing"),
+        (Bug::ReplayHandlesSwapped, "file.pages-match-listing"),
+        (Bug::NoIdentity, "file.pages-match-listing"),
+        (Bug::OneIdentity, "file.pages-match-listing"),
+    ];
+    for (bug, check) in page_cases {
+        let volume = open().with_pages().with_bug(bug);
+        let report = conformance::check_healthy(&volume, &expected(), &Limits::default());
         assert_failed(&report, check);
     }
     let mut image = healthy();

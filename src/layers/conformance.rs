@@ -46,8 +46,9 @@ use super::salvage::{
     SalvageAdapter, SalvageError, WalkEnd,
 };
 use super::volume::{HealthState, VolumeAPI};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
 /// One named check and its outcome.
@@ -1004,6 +1005,7 @@ fn walk_tree<V: FileAPI>(
     let mut walked = Vec::new();
     let mut pending = vec![(String::new(), Vec::new(), root, 0usize)];
     let mut problems = Vec::new();
+    let mut page_problems = Vec::new();
     let mut over_limit = false;
     while let Some((path, path_bytes, directory, depth)) = pending.pop() {
         let entries = match volume.read_dir(&directory) {
@@ -1013,6 +1015,11 @@ fn walk_tree<V: FileAPI>(
                 continue;
             }
         };
+        if volume.pages_directories() && entries.len() <= limits.max_nodes {
+            if let Err(problem) = pages_match(volume, &directory, &entries) {
+                page_problems.push(format!("{path}/: {problem}"));
+            }
+        }
         let mut names = HashSet::new();
         for entry in entries {
             let name_ok = !entry.name.is_empty()
@@ -1075,7 +1082,157 @@ fn walk_tree<V: FileAPI>(
         problems.is_empty(),
         format!("{problems:?}"),
     );
+    if volume.pages_directories() {
+        report.record(
+            "file.pages-match-listing",
+            page_problems.is_empty(),
+            format!("{page_problems:?}"),
+        );
+    }
     walked
+}
+
+/// Bytes [`same_object`] compares at a time.
+const CHUNK: usize = 64 * 1024;
+
+/// A directory's pages hold the listing's entries and objects in its order,
+/// within their limit, at several limits, each time a cursor is used.
+fn pages_match<V: FileAPI>(
+    volume: &V,
+    directory: &V::Node,
+    listing: &[DirEntry<V::Node>],
+) -> Result<(), String> {
+    let mut kinds = HashMap::new();
+    for entry in listing {
+        let identity = identity_of(volume, entry)?;
+        let says = (entry.kind, entry.size);
+        if *kinds.entry(identity).or_insert(says) != says {
+            return Err(format!("{:?}: identity of another object", entry.name));
+        }
+    }
+    let length = listing.len();
+    let limits: BTreeSet<usize> = [1, 2, 3, 7, 64, 256, length.saturating_sub(1), length]
+        .into_iter()
+        .chain([length + 1])
+        .filter(|limit| *limit <= length + 1)
+        .collect();
+    for limit in limits.into_iter().filter_map(NonZeroUsize::new) {
+        check_pages(volume, directory, limit, listing)
+            .map_err(|problem| format!("limit {limit}: {problem}"))?;
+    }
+    Ok(())
+}
+
+fn check_pages<V: FileAPI>(
+    volume: &V,
+    directory: &V::Node,
+    limit: NonZeroUsize,
+    listing: &[DirEntry<V::Node>],
+) -> Result<(), String> {
+    let mut rest = listing;
+    let mut after = None;
+    loop {
+        let read = || {
+            let page = volume
+                .read_dir_page(directory, after.as_ref(), limit)
+                .map_err(|error| error.to_string())?;
+            let count = page.entries.len();
+            if count > limit.get() {
+                return Err(format!("{count} entries on a page"));
+            }
+            if count == 0 && page.next.is_some() {
+                return Err("an empty page names a next one".into());
+            }
+            let listed = rest.get(..count).ok_or("more entries than are listed")?;
+            if facts(&page.entries) != facts(listed) {
+                return Err(format!(
+                    "a page holds {:?}, the listing {:?}",
+                    facts(&page.entries),
+                    facts(listed)
+                ));
+            }
+            for (paged, listed) in page.entries.iter().zip(listed) {
+                if identity_of(volume, paged)? != identity_of(volume, listed)? {
+                    return Err(format!("{:?}: handle on another object", paged.name));
+                }
+                // What the handles read, at one limit only.
+                if limit == NonZeroUsize::MIN {
+                    same_object(volume, &paged.node, &listed.node)
+                        .map_err(|problem| format!("{:?}: {problem}", paged.name))?;
+                }
+            }
+            Ok((count, page.next))
+        };
+        let (count, next) = read()?;
+        if read()? != (count, next.clone()) {
+            return Err(format!("cursor {after:?} gave two different pages"));
+        }
+        rest = &rest[count..];
+        if next.is_none() {
+            break;
+        }
+        after = next;
+    }
+    if rest.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} listed entries are on no page", rest.len()))
+    }
+}
+
+fn identity_of<V: FileAPI>(volume: &V, entry: &DirEntry<V::Node>) -> Result<Vec<u8>, String> {
+    volume
+        .node_identity(&entry.node)
+        .ok_or_else(|| format!("{:?}: no node identity", entry.name))
+}
+
+/// What an entry says, without its handle.
+fn facts<N>(entries: &[DirEntry<N>]) -> Vec<(&[u8], &str, bool, u64, NodeKind)> {
+    entries
+        .iter()
+        .map(|e| (&e.bytes[..], &e.name[..], e.lossy, e.size, e.kind))
+        .collect()
+}
+
+/// Two handles give the same metadata and the same file bytes, children or
+/// link target.
+fn same_object<V: FileAPI>(volume: &V, one: &V::Node, other: &V::Node) -> Result<(), String> {
+    let text = |error: V::Error| error.to_string();
+    let metadata = volume.metadata(one).map_err(text)?;
+    if metadata != volume.metadata(other).map_err(text)? {
+        return Err("the paged handle has other metadata".into());
+    }
+    let same = match metadata.kind {
+        NodeKind::File => {
+            let (mut left, mut right) = (vec![0u8; CHUNK], vec![0u8; CHUNK]);
+            let mut offset = 0u64;
+            loop {
+                let read = volume.read_at(one, offset, &mut left).map_err(text)?;
+                let also = volume.read_at(other, offset, &mut right).map_err(text)?;
+                if read != also || left.get(..read) != right.get(..also) {
+                    break false;
+                }
+                offset += read as u64;
+                if read == 0 || offset >= metadata.size {
+                    break true;
+                }
+            }
+        }
+        NodeKind::Directory => {
+            let one = volume.read_dir(one).map_err(text)?;
+            let other = volume.read_dir(other).map_err(text)?;
+            facts(&one) == facts(&other)
+        }
+        NodeKind::Symlink => {
+            volume.read_link(one).map_err(text)? == volume.read_link(other).map_err(text)?
+        }
+        NodeKind::Special => true,
+    };
+    if same {
+        Ok(())
+    } else {
+        Err("the paged handle has other contents".into())
+    }
 }
 
 fn check_walked<V: FileAPI>(
@@ -1202,6 +1359,14 @@ fn check_refusals<V: FileAPI>(volume: &V, walk: &[Walked<V::Node>], report: &mut
             listed.is_err(),
             format!("{path}: {}", describe(&listed)),
         );
+        if volume.pages_directories() {
+            let paged = volume.read_dir_page(&entry.node, None, NonZeroUsize::MIN);
+            report.record(
+                "file.read-dir-page-of-file-refused",
+                paged.is_err(),
+                format!("{path}: {}", describe(&paged)),
+            );
+        }
         let through = volume.lookup(&format!("{path}/x"));
         report.record(
             "file.lookup-through-file-refused",

@@ -39,6 +39,15 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static ALLOCATOR: Counted = Counted;
 
+/// The most bytes `work` held at once on this thread.
+#[cfg(feature = "layers")]
+pub(crate) fn heap_peak(work: impl FnOnce()) -> usize {
+    HEAP.with(|h| h.set((true, 0, 0)));
+    work();
+    let (_, _, peak) = HEAP.with(|h| h.replace((false, 0, 0)));
+    peak
+}
+
 #[derive(Default)]
 struct Sink {
     old: Option<Vec<u8>>,

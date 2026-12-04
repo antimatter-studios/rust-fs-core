@@ -17,16 +17,18 @@
 
 use fs_core::layers::{
     check_bounds, ApiError, Candidate, CandidateKind, CandidateState, Capabilities, ClusterLayout,
-    Damage, DamageKind, DamageReport, DirEntry, Encoding, Extent, ExtentWalk, Feature, FileAPI,
-    Geometry, Integrity, Metadata, NodeKind, OpenVolume, Parent, ParentClaim, PrimitiveAPI, Probe,
-    Recognition, SalvageAdapter, SalvageError, ScanReport, Severity, Sink, Structure,
-    StructureRole, SuperblockCopy, Tree, TreeNode, VolumeAPI, VolumeHealth, VolumeSupport, WalkEnd,
-    WalkExtent,
+    Damage, DamageKind, DamageReport, DirCursor, DirEntry, DirPage, Encoding, Extent, ExtentWalk,
+    Feature, FileAPI, Geometry, Integrity, Metadata, NodeKind, OpenVolume, Parent, ParentClaim,
+    PrimitiveAPI, Probe, Recognition, SalvageAdapter, SalvageError, ScanReport, Severity, Sink,
+    Structure, StructureRole, SuperblockCopy, Tree, TreeNode, VolumeAPI, VolumeHealth,
+    VolumeSupport, WalkEnd, WalkExtent,
 };
 use fs_core::BlockRead;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
 pub const BLOCK: u64 = 512;
@@ -56,6 +58,24 @@ pub enum Bug {
     EncodedUndecoded,
     /// A name that is not UTF-8 is listed by its lossy text, not its bytes.
     LossyBytes,
+    /// A resumed page starts one entry late.
+    PageSkips,
+    /// A page holds one entry more than it was asked for.
+    PageOverruns,
+    /// The cursor after the last entry names one more, empty, page.
+    PageNeverEnds,
+    /// Only pages of exactly three entries hold a fourth.
+    PageOverrunsAtThree,
+    /// Pages come in the reverse of the listing's order.
+    PagesReordered,
+    /// Paged entries carry the handle of the entry after them.
+    PageHandlesSwapped,
+    /// The same, only the second time a page of three is read.
+    ReplayHandlesSwapped,
+    /// A driver that pages gives no identities.
+    NoIdentity,
+    /// Every handle has the same identity.
+    OneIdentity,
 }
 
 // ---------------------------------------------------------------- image ---
@@ -319,11 +339,20 @@ pub struct ToyVolume {
     source: Memory,
     superblock: Superblock,
     pub bugs: HashSet<Bug>,
+    /// Lists directories through its own pages.
+    paged: bool,
+    /// The pages of three read so far: the directory and the cursor.
+    read_at_three: RefCell<HashSet<(u64, Option<DirCursor>)>>,
 }
 
 impl ToyVolume {
     pub fn with_bug(mut self, bug: Bug) -> Self {
         self.bugs.insert(bug);
+        self
+    }
+
+    pub fn with_pages(mut self) -> Self {
+        self.paged = true;
         self
     }
 
@@ -480,6 +509,8 @@ impl OpenVolume for ToyVolume {
             source,
             superblock,
             bugs: HashSet::new(),
+            paged: false,
+            read_at_three: RefCell::default(),
         })
     }
 
@@ -493,6 +524,8 @@ impl OpenVolume for ToyVolume {
             source,
             superblock,
             bugs: HashSet::new(),
+            paged: false,
+            read_at_three: RefCell::default(),
         })
     }
 }
@@ -601,6 +634,63 @@ impl FileAPI for ToyVolume {
             }
         }
         Ok(listed)
+    }
+
+    fn pages_directories(&self) -> bool {
+        self.paged
+    }
+
+    fn read_dir_page(
+        &self,
+        directory: &Node,
+        after: Option<&DirCursor>,
+        limit: NonZeroUsize,
+    ) -> Result<DirPage<Node>, ToyError> {
+        let mut listed = self.read_dir(directory)?;
+        if self.has(Bug::PagesReordered) {
+            listed.reverse();
+        }
+        let at = (directory.first, after.cloned());
+        let replay = limit.get() == 3 && !self.read_at_three.borrow_mut().insert(at);
+        if self.has(Bug::PageHandlesSwapped) || (replay && self.has(Bug::ReplayHandlesSwapped)) {
+            let mut nodes: Vec<Node> = listed.iter().map(|entry| entry.node.clone()).collect();
+            nodes.rotate_left(1);
+            for (entry, node) in listed.iter_mut().zip(nodes) {
+                entry.node = node;
+            }
+        }
+        let mut start = match after {
+            None => 0,
+            Some(cursor) => match cursor.as_bytes() {
+                [slot] => usize::from(*slot),
+                _ => return Err(ApiError::InvalidCursor.into()),
+            },
+        };
+        if after.is_some() && self.has(Bug::PageSkips) {
+            start += 1;
+        }
+        let count = limit.get()
+            + usize::from(
+                self.has(Bug::PageOverruns)
+                    || (self.has(Bug::PageOverrunsAtThree) && limit.get() == 3),
+            );
+        let end = (start + count).min(listed.len());
+        let more = end < listed.len() || self.has(Bug::PageNeverEnds);
+        Ok(DirPage {
+            entries: listed.into_iter().take(end).skip(start).collect(),
+            next: more.then(|| DirCursor::new(vec![end as u8])),
+        })
+    }
+
+    /// The first block, which every file has, an empty one too.
+    fn node_identity(&self, node: &Node) -> Option<Vec<u8>> {
+        if !self.paged || self.has(Bug::NoIdentity) {
+            return None;
+        }
+        if self.has(Bug::OneIdentity) {
+            return Some(Vec::new());
+        }
+        Some(node.first.to_le_bytes().to_vec())
     }
 
     fn metadata(&self, node: &Node) -> Result<Metadata, ToyError> {
