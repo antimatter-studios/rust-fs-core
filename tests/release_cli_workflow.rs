@@ -82,6 +82,16 @@ fn workflow() -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {WORKFLOW}: {e}"))
 }
 
+/// The `scripts/...` paths a command reaches in the current directory,
+/// which in a called workflow is the caller's checkout, not core's.
+fn caller_scripts(command: &str) -> Vec<String> {
+    command
+        .split(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+        .filter(|w| w.starts_with("scripts/") || w.starts_with("./scripts/"))
+        .map(|w| w.trim_start_matches("./").to_owned())
+        .collect()
+}
+
 /// The lines of a `run:` script that are commands, not comments.
 fn commands(step: &Yaml) -> Vec<String> {
     let Some(run) = step.as_mapping_get("run").and_then(Yaml::as_str) else {
@@ -285,6 +295,16 @@ fn gaps(yaml: &str) -> Vec<String> {
             if commands(step).iter().any(|c| c.contains("scripts/core.sh")) {
                 gaps.push(format!(
                     "job {name} runs scripts/core.sh, which no caller carries; run {PACKAGE}"
+                ));
+            } else if let Some(script) =
+                commands(step).iter().flat_map(|c| caller_scripts(c)).next()
+            {
+                // Any of core's scripts, not only package-cli.sh: a caller
+                // carries none of them, so `bash scripts/x.sh` fails there
+                // with "No such file or directory", while this repository,
+                // which has every one, never sees it.
+                gaps.push(format!(
+                    "job {name} runs {script} from the caller's checkout, which carries none of core's scripts; run ../rust-fs-core/{script}"
                 ));
             }
         }
@@ -496,6 +516,7 @@ fn the_reader_discriminates() {
       contents: read
     steps:
       - uses: actions/checkout@SHA # v5
+      - run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
       - env:
           T: ${{ inputs.toolchain }}
         run: echo "$T"
@@ -609,6 +630,23 @@ jobs:
             "      - run: scripts/package-cli.sh 1 l\n      - uses: actions/upload-artifact",
         ),
         "runs a local scripts/package-cli.sh",
+    );
+    // Any of core's scripts run from the caller's checkout, which has none:
+    // the package setup did this, and only a release in another repository
+    // would have shown it.
+    expect(
+        good.replace(
+            "bash ../rust-fs-core/scripts/ci-ensure-packages.sh",
+            "bash scripts/ci-ensure-packages.sh",
+        ),
+        "runs scripts/ci-ensure-packages.sh from the caller's checkout",
+    );
+    expect(
+        good.replace(
+            "bash ../rust-fs-core/scripts/ci-ensure-packages.sh",
+            "bash ./scripts/ci-ensure-packages.sh",
+        ),
+        "runs scripts/ci-ensure-packages.sh from the caller's checkout",
     );
     // A platform dropped.
     expect(
