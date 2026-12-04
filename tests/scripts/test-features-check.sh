@@ -55,7 +55,7 @@ expect() {
     status=$?
     if [ "$want" = pass ] && [ "$status" -eq 0 ]; then
         ok "$what: passes"
-    elif [ "$want" = fail ] && [ "$status" -ne 0 ] && printf '%s' "$out" | grep -q -F -- "$must"; then
+    elif [ "$want" = fail ] && [ "$status" -ne 0 ] && grep -q -F -- "$must" <<<"$out"; then
         ok "$what: refused"
     else
         fail "$what: wanted it to $want${must:+ saying '$must'}, status $status: $out"
@@ -147,7 +147,7 @@ for script in features-check features-gather; do
     printf 'echo mine\n' >"$caller/scripts/$script.sh"
     out="$(FS_CORE_CALLER="$caller" bash "$REPO/scripts/family-check.sh" 2>&1)"
     status=$?
-    if [ "$status" -ne 0 ] && printf '%s' "$out" | grep -q -F "scripts/$script.sh is a copy of rust-fs-core's"; then
+    if [ "$status" -ne 0 ] && grep -q -F "scripts/$script.sh is a copy of rust-fs-core's" <<<"$out"; then
         ok "family-check refuses a committed copy of $script.sh"
     else
         fail "family-check let a copy of $script.sh through: status $status: $out"

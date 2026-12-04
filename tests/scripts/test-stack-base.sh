@@ -75,8 +75,8 @@ x feat/garbage 7 9
 got="$(STACK_BASE_MAIN=main STACK_BASE_SELF='' STACK_BASE_PRS="$STACK
 40 feat/other 9 1" bash "$SCRIPT" 2>&1)"
 status=$?
-if [ "$status" -ne 0 ] && printf '%s' "$got" | grep -q 'more than one stack' &&
-    printf '%s' "$got" | grep -q '#40'; then
+if [ "$status" -ne 0 ] && grep -q 'more than one stack' <<<"$got" &&
+    grep -q '#40' <<<"$got"; then
     ok "two stacks are refused, naming their pull requests"
 else
     fail "two stacks: wanted a refusal naming #40, got status $status and '$got'"
@@ -109,7 +109,7 @@ reject_segments() {
     local what="$1" prs="$2" got status
     got="$(STACK_BASE_MAIN=main STACK_BASE_SELF='' STACK_BASE_PRS="$prs" bash "$SCRIPT" 2>&1)"
     status=$?
-    if [ "$status" -ne 0 ] && printf '%s' "$got" | grep -q 'more than one stack'; then
+    if [ "$status" -ne 0 ] && grep -q 'more than one stack' <<<"$got"; then
         ok "$what"
     else
         fail "$what: wanted an explicit refusal, got status $status and '$got'"
