@@ -44,12 +44,14 @@ struct Wide {
     /// Children named as another, or with an unsafe name.
     renamed: Vec<(u64, &'static str)>,
     /// The process signals itself when this many children were asked about.
+    #[cfg(unix)]
     cancels: Option<u64>,
     /// Pages read from this number on are altered.
     altered: Option<(u64, Alter)>,
     /// Children that are empty folders.
     folders: Vec<u64>,
     /// The process signals itself while it reads the page of this number.
+    #[cfg(unix)]
     cancels_page: Option<u64>,
     /// The folder's modification time, and the copy's as an export left it.
     modified: Option<SystemTime>,
@@ -71,9 +73,11 @@ impl Wide {
             cycle: None,
             empty: false,
             renamed: Vec::new(),
+            #[cfg(unix)]
             cancels: None,
             altered: None,
             folders: Vec::new(),
+            #[cfg(unix)]
             cancels_page: None,
             modified: None,
             copied_modified: None,
