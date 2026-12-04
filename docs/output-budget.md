@@ -146,6 +146,24 @@ start. Coverage commands, custom harnesses, and doctest runs can use the
 same reader with the running total. The completed line reads the actual
 count and elapsed time from the run.
 
+## Reading tiers in a shared Linux guest
+
+From the host, use the harness's existing `exec` command with a checkout
+containing this reader. For example, from the core checkout with a sibling
+harness:
+
+```sh
+../fs-linux-test-harness/scripts/vm.sh exec 'bash /repo/scripts/tier.sh progress --guest'
+```
+
+The reader takes one snapshot of the harness's ready run namespaces. It reads
+each run's `/repo/tmp/logs` inside that namespace, so private copies of a
+checkout and their tier names stay distinct. Each usual progress line starts
+with the run ID. A run without tier records gets a short status line.
+Runs that have yet to create their guest namespace and standing worktree
+namespaces are outside this snapshot. For a tier wrapped on the host, ask
+from its host checkout, where the wrapper writes its log.
+
 ## Why the wrapper did not move into the shared CI tooling (#156)
 
 The same kind of duplication was ended one layer up: `tests/ci_aggregate_gate.rs`
