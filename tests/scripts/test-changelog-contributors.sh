@@ -26,16 +26,17 @@ R="$work/r"
 API="$work/api"
 mkdir -p "$work/bin" "$API"
 
-# The fake gh: `gh api [--paginate] PATH` prints $API/PATH.json, with / as _.
+# The fake gh: `gh api [--paginate] PATH[?QUERY]` prints $API/PATH.json, with
+# / as _. A path with no file is GitHub's 404; one with a .fail file, a 502.
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = api ] || exit 2
 shift
 [ "$1" = --paginate ] && shift
-f="$FAKE_API/$(printf '%s' "$1" | tr / _).json"
-case "$1" in */451) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
-[ -f "$f" ] || { echo "fake gh: no $1" >&2; exit 1; }
-cat "$f"
+f="$FAKE_API/$(printf '%s' "${1%%\?*}" | tr / _)"
+[ -f "$f.fail" ] && { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
+[ -f "$f.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+cat "$f.json"
 EOF
 chmod +x "$work/bin/gh"
 export PATH="$work/bin:$PATH" FAKE_API="$API"
@@ -112,11 +113,64 @@ grep -q 'who@example.com' "$work/err" && ok "an unresolved co-author is reported
 
 # A number that is an issue, not a pull request, credits no one and stops nothing.
 pr 21 owner "Part of #451. Continues #451's design." owner owner@example.com "fix: a part"
+put "repos/o/r/issues/451" '{"number": 451}'
+
 fresh
 c "fix: a part (#21)"
 c "fix: pushed for an issue (#451)"
 if out="$(contributors)" && [ -z "$out" ]; then ok "an issue's number credits no one and fails nothing"; else fail "an issue's number: $out"; fi
-grep -q '#451 is not a pull request' "$work/err" && ok "a subject naming an issue is reported" || fail "no word about #451"
+grep -q '#451 is an issue, not a pull request' "$work/err" && ok "a subject naming an issue is reported" || fail "no word about #451"
+
+# An issue's number credits no one, not even through the squash's trailers.
+fresh
+c $'fix: pushed for an issue (#451)\n\nCo-authored-by: Six <6+outsider6@users.noreply.github.com>'
+out="$(contributors)"
+[ -z "$out" ] && ok "a subject ending in an issue's number credits its trailers to no one" || fail "an issue earned credit: $out"
+
+# A pull request GitHub has not got, and that is no issue either, stops the release.
+fresh
+c $'fix: gone (#98)\n\nCo-authored-by: Six <6+outsider6@users.noreply.github.com>'
+if contributors >/dev/null; then fail "a number that is neither a pull request nor an issue passed"; else ok "a number that is neither a pull request nor an issue fails"; fi
+pr 97 owner "" owner owner@example.com "fix: flaky"
+: >"$API/repos_o_r_pulls_97_commits.fail"
+fresh
+c "fix: flaky (#97)"
+if contributors >/dev/null; then fail "a GitHub error on a pull request's commits passed"; else ok "a GitHub error on a pull request's commits fails"; fi
+
+# Every pull request a body says it continues counts, past an issue named first.
+pr 22 owner "Continues #10. Supersedes #11." owner owner@example.com "feat: two at once"
+pr 23 owner "Part of #451: continues #451, and takes over #9." owner owner@example.com "feat: after an issue"
+fresh
+c "feat: two at once (#22)"
+c "feat: after an issue (#23)"
+out="$(contributors)"
+case "$out" in
+    *'@outsider1: #22 (continuing #10, #11)'*'@outsider3: #23 (continuing #9)'*) ok "every takeover a body names is credited" ;;
+    *) fail "takeovers after the first were missed: $out" ;;
+esac
+
+# One person whose login is spelt two ways is one row, in GitHub's spelling.
+pr 24 Same "" Same s@example.com "feat: mine"
+fresh
+c $'feat: mine (#24)\n\nCo-authored-by: S <8+same@users.noreply.github.com>'
+c $'fix: helped again (#12)\n\nCo-authored-by: S <8+SAME@users.noreply.github.com>'
+out="$(contributors)"
+if [ "$(grep -ic '^- @same:' <<<"$out")" = 1 ] && grep -q '^- @Same: #12, #24$' <<<"$out"; then
+    ok "a login's case does not split one person in two"
+else
+    fail "one person in two rows: $out"
+fi
+
+# More than 250 commits: GitHub's pull request list stops there, so the range is compared.
+put "repos/o/r/pulls/25" '{"user": {"login": "owner"}, "body": "", "base": {"sha": "b0"}, "head": {"sha": "h1"}}'
+put "repos/o/r/pulls/25/commits" "$(jq -n '[range(250) | {author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: "work"}}]')"
+put "repos/o/r/compare/b0...h1" "$(jq -n '{total_commits: 251, commits: ([range(250) | {author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: "work"}}] + [{author: {login: "outsider7"}, commit: {author: {email: "o7@example.com"}, message: "late"}}])}')"
+fresh
+c "feat: a long one (#25)"
+out="$(contributors)"
+case "$out" in *'@outsider7: #25'*) ok "a pull request of more than 250 commits is read whole" ;; *) fail "the 251st commit was missed: $out" ;; esac
+put "repos/o/r/compare/b0...h1" "$(jq -n '{total_commits: 400, commits: [range(300) | {author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: "work"}}]}')"
+if contributors >/dev/null; then fail "a comparison short of its total passed"; else ok "a comparison short of its total fails"; fi
 
 # Only the range since the last release counts.
 fresh

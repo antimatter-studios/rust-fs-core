@@ -13,9 +13,12 @@
 #     author on the commits it carries);
 #   - a person named by a `Co-authored-by:` trailer, in the squash commit on
 #     the branch or in one of the pull request's commits;
-#   - the author of a pull request this one says it continues, takes over or
-#     supersedes ("Continues #340 by @someone"), so a contributor whose pull
+#   - the author of every pull request this one says it continues, takes over
+#     or supersedes ("Continues #340 by @someone"), so a contributor whose pull
 #     request was rebased and reopened by the project is still thanked.
+# One person is one row, whatever the case of their login, spelt as GitHub
+# spells it. A pull request of 250 commits or more, which GitHub's list cuts
+# short, is read whole by comparing its base with its head.
 # A trailer is credited only when it resolves to a GitHub login (a
 # users.noreply.github.com address, or an address one of the range's commits
 # has under a login); one that does not is reported on stderr and left out,
@@ -23,7 +26,8 @@
 # tool's, and is left out without a word.
 #
 # The pull requests are the ones the range's commit subjects end with
-# `(#N)`, the squash merge's form.
+# `(#N)`, the squash merge's form. A number GitHub's issues endpoint confirms
+# is an issue credits no one; one that is neither fails, like any error.
 #
 # Usage: changelog-contributors.sh [RANGE]
 #   RANGE  a git range, default <newest final vX.Y.Z tag>..HEAD (all of
@@ -61,16 +65,31 @@ if [ -z "$range" ]; then
 fi
 
 api() { gh api --paginate "$@"; }
-# A pull request, or nothing when GitHub has none by that number (an issue,
-# say: "Continues #451" may name one). Any other failure fails.
+# A pull request; or nothing, when GitHub has no pull request by that number
+# and its issues endpoint confirms the number is an issue ("Part of #451").
+# Anything else -- an error, or a number that is neither -- fails.
 pull() {
-    local out err
+    local out err issue
     err="$(mktemp "${TMPDIR:-/tmp}/changelog-contributors.XXXXXX")"
     if out="$(gh api "repos/$repo/pulls/$1" 2>"$err")"; then
         rm -f "$err"; printf '%s\n' "$out"; return 0
     fi
-    if grep -q 'HTTP 404' "$err"; then rm -f "$err"; return 0; fi
-    cat "$err" >&2; rm -f "$err"; return 1
+    if ! grep -q 'HTTP 404' "$err"; then cat "$err" >&2; rm -f "$err"; return 1; fi
+    rm -f "$err"
+    issue="$(gh api "repos/$repo/issues/$1")" || return 1
+    jq -e '.pull_request == null' <<<"$issue" >/dev/null || return 1
+}
+# A pull request's commits. GitHub lists at most 250, so a pull request that
+# fills the list is read whole by comparing its base with its head.
+pull_commits() {
+    local n="$1" pr="$2" commits cmp
+    commits="$(api "repos/$repo/pulls/$n/commits?per_page=100" | jq -s 'add // []')" || return 1
+    if [ "$(jq length <<<"$commits")" -lt 250 ]; then printf '%s\n' "$commits"; return 0; fi
+    cmp="$(api "repos/$repo/compare/$(jq -r .base.sha <<<"$pr")...$(jq -r .head.sha <<<"$pr")?per_page=100" |
+        jq -s '{total: (.[0].total_commits // 0), commits: [.[].commits[]]}')" || return 1
+    jq -e '(.commits | length) >= .total' <<<"$cmp" >/dev/null ||
+        { warn "#$n: GitHub compared $(jq '.commits | length' <<<"$cmp") of its $(jq .total <<<"$cmp") commits"; return 1; }
+    jq '.commits' <<<"$cmp"
 }
 
 members="$(api "orgs/$org/members" | jq -rs 'add // [] | .[].login')" ||
@@ -82,8 +101,9 @@ inside="${inside,,}"    # logins are case-insensitive
 log="$(git -C "$ROOT" log --format='%x1e%s%x1f%B' "$range")" || die "bad range: $range"
 
 declare -A prs=()        # PR number -> "logins and emails, space separated"
-declare -A from=()       # PR number -> the earlier PR it continues
+declare -A from=()       # PR number -> "#10, #11", the earlier PRs it continues
 declare -A email_login=()
+declare -A spelling=()   # lowercase login -> GitHub's spelling of it
 order=()
 
 # Lines `Co-authored-by: Name <email>` -> the emails.
@@ -102,39 +122,43 @@ done < <(printf '%s' "$log")
 [ "${#order[@]}" -gt 0 ] || exit 0
 mapfile -t order < <(printf '%s\n' "${order[@]}" | sort -n)
 
+prs_found=()
 for n in "${order[@]}"; do
     pr="$(pull "$n")" || die "could not read pull request #$n"
     if [ -z "$pr" ]; then
-        warn "#$n is not a pull request; nobody is thanked for it"
+        warn "#$n is an issue, not a pull request; nobody is thanked for it"
         continue
     fi
-    commits="$(api "repos/$repo/pulls/$n/commits" | jq -s 'add // []')" ||
-        die "could not read pull request #$n's commits"
+    prs_found+=("$n")
+    commits="$(pull_commits "$n" "$pr")" || die "could not read pull request #$n's commits"
     who="$(jq -r '.user.login' <<<"$pr")"
     who="$who $(jq -r '.[] | .author.login // empty' <<<"$commits" | tr '\n' ' ')"
     # Emails seen with a login resolve trailers anywhere in the range.
     while IFS=$'\t' read -r e l; do
         [ -n "$e" ] && [ -n "$l" ] && email_login[${e,,}]="$l"
     done < <(jq -r '.[] | select(.author.login != null) | [.commit.author.email, .author.login] | @tsv' <<<"$commits")
+    # Logins GitHub gave are its spelling; one taken from an address is not.
+    for l in $who; do spelling[${l,,}]="$l"; done
     who="$who $(jq -r '.[].commit.message' <<<"$commits" | trailer_emails | tr '\n' ' ')"
-    # A pull request that continues another credits that one's author.
-    m="$(jq -r '.body // ""' <<<"$pr" |
+    # Every pull request this one says it continues credits that one's author.
+    for m in $(jq -r '.body // ""' <<<"$pr" |
         grep -oiE '(continues|continuing|takes over|took over|supersedes|carries on|rebased from)[[:space:]]+(pull request[[:space:]]+)?#[0-9]+' |
-        head -n 1 | grep -oE '[0-9]+$' || true)"
-    if [ -n "$m" ] && [ "$m" != "$n" ]; then
+        grep -oE '[0-9]+$' | awk '!seen[$0]++' || true); do
+        [ "$m" != "$n" ] || continue
         old="$(pull "$m")" || die "could not read pull request #$m, which #$n continues"
-        if [ -n "$old" ]; then
-            from[$n]="$m"
-            who="$who $(jq -r '.user.login' <<<"$old")"
-        fi
-    fi
+        [ -n "$old" ] || continue    # an issue credits no one
+        from[$n]="${from[$n]:+${from[$n]}, }#$m"
+        l="$(jq -r '.user.login' <<<"$old")"
+        spelling[${l,,}]="$l"
+        who="$who $l"
+    done
     prs[$n]="${prs[$n]} $who"
 done
 
 # Resolve each name to a login, keep the outside ones, and list their PRs.
-declare -A credit=()   # login -> "#384 (continuing #340), #385"
+declare -A credit=()   # lowercase login -> "#384 (continuing #340), #385"
 people=()
-for n in "${order[@]}"; do
+for n in "${prs_found[@]}"; do
     declare -A seen=()
     for x in ${prs[$n]}; do
         login="$x"
@@ -152,13 +176,15 @@ for n in "${order[@]}"; do
             fi
         fi
         case "$login" in *'[bot]'|'') continue ;; esac
-        [[ "$inside" == *" ${login,,} "* ]] && continue
-        [ -n "${seen[$login]+x}" ] && continue
-        seen[$login]=1
+        key="${login,,}"
+        [[ "$inside" == *" $key "* ]] && continue
+        [ -n "${seen[$key]+x}" ] && continue
+        seen[$key]=1
+        [ -n "${spelling[$key]:-}" ] || spelling[$key]="$login"
         entry="#$n"
-        [ -n "${from[$n]:-}" ] && entry="$entry (continuing #${from[$n]})"
-        [ -n "${credit[$login]+x}" ] || people+=("$login")
-        credit[$login]="${credit[$login]:+${credit[$login]}, }$entry"
+        [ -n "${from[$n]:-}" ] && entry="$entry (continuing ${from[$n]})"
+        [ -n "${credit[$key]+x}" ] || people+=("$key")
+        credit[$key]="${credit[$key]:+${credit[$key]}, }$entry"
     done
     unset seen
 done
@@ -167,5 +193,5 @@ done
 printf '### Thanks to outside contributors\n\n'
 printf 'Thank you to the people outside the project for their work on these pull requests:\n\n'
 for p in "${people[@]}"; do
-    printf -- '- @%s: %s\n' "$p" "${credit[$p]}"
+    printf -- '- @%s: %s\n' "${spelling[$p]}" "${credit[$p]}"
 done
