@@ -161,16 +161,35 @@ else
     fail "one person in two rows: $out"
 fi
 
-# More than 250 commits: GitHub's pull request list stops there, so the range is compared.
-put "repos/o/r/pulls/25" '{"user": {"login": "owner"}, "body": "", "base": {"sha": "b0"}, "head": {"sha": "h1"}}'
-put "repos/o/r/pulls/25/commits" "$(jq -n '[range(250) | {author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: "work"}}]')"
-put "repos/o/r/compare/b0...h1" "$(jq -n '{total_commits: 251, commits: ([range(250) | {author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: "work"}}] + [{author: {login: "outsider7"}, commit: {author: {email: "o7@example.com"}, message: "late"}}])}')"
+# More than 250 commits: GitHub's pull request list stops there, so the range
+# is compared, and the comparison must be the pull request's own commits.
+mine='{sha: ("c" + (. | tostring)), author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: "work"}}'
+late='{sha: "c250", author: {login: "outsider7"}, commit: {author: {email: "o7@example.com"}, message: "late"}}'
+put "repos/o/r/pulls/25" '{"user": {"login": "owner"}, "body": "", "commits": 251, "base": {"sha": "b0"}, "head": {"sha": "c250"}}'
+put "repos/o/r/pulls/25/commits" "$(jq -n "[range(250) | $mine]")"
+put "repos/o/r/compare/b0...c250" "$(jq -n "{total_commits: 251, commits: ([range(250) | $mine] + [$late])}")"
 fresh
 c "feat: a long one (#25)"
 out="$(contributors)"
 case "$out" in *'@outsider7: #25'*) ok "a pull request of more than 250 commits is read whole" ;; *) fail "the 251st commit was missed: $out" ;; esac
-put "repos/o/r/compare/b0...h1" "$(jq -n '{total_commits: 400, commits: [range(300) | {author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: "work"}}]}')"
+put "repos/o/r/compare/b0...c250" "$(jq -n "{total_commits: 400, commits: [range(300) | $mine]}")"
 if contributors >/dev/null; then fail "a comparison short of its total passed"; else ok "a comparison short of its total fails"; fi
+put "repos/o/r/compare/b0...c250" "$(jq -n "{total_commits: 1, commits: [$late]}")"
+if contributors >/dev/null; then fail "a comparison of one unrelated commit was credited"; else ok "a comparison that is not the pull request's commits fails"; fi
+put "repos/o/r/compare/b0...c250" "$(jq -n "{total_commits: 251, commits: ([range(250) | $mine | .sha = \"x\" + .sha] + [$late])}")"
+if contributors >/dev/null; then fail "a comparison whose first 250 differ from the list passed"; else ok "a comparison whose first 250 commits differ from the list fails"; fi
+put "repos/o/r/compare/b0...c250" "$(jq -n "{total_commits: 252, commits: ([range(250) | $mine] + [$late, ($late | .sha = \"c251\")])}")"
+if contributors >/dev/null; then fail "a comparison longer than the pull request passed"; else ok "a comparison of more commits than the pull request has fails"; fi
+
+# A takeover is a whole word, and its number may be on the next line.
+pr 26 owner $'Discontinues #999, which went nowhere. Continues\n#11 from outside.' owner owner@example.com "feat: words"
+fresh
+c "feat: words (#26)"
+if out="$(contributors)"; then
+    case "$out" in *'@outsider1: #26 (continuing #11)'*) ok "a takeover is a whole word, across a line break" ;; *) fail "the takeover was misread: $out" ;; esac
+else
+    fail "\"Discontinues #999\" was taken for a takeover"
+fi
 
 # Only the range since the last release counts.
 fresh

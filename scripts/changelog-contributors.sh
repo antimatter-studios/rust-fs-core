@@ -80,15 +80,26 @@ pull() {
     jq -e '.pull_request == null' <<<"$issue" >/dev/null || return 1
 }
 # A pull request's commits. GitHub lists at most 250, so a pull request that
-# fills the list is read whole by comparing its base with its head.
+# fills the list is read whole by comparing its base with its head. A
+# comparison is trusted only when it is that pull request's commits: as many
+# as GitHub says the pull request has, ending at its head, and starting with
+# the 250 the list gave, in order. A force-push between the two requests, or a
+# base that has taken some of them, fails rather than credits other commits.
 pull_commits() {
     local n="$1" pr="$2" commits cmp
     commits="$(api "repos/$repo/pulls/$n/commits?per_page=100" | jq -s 'add // []')" || return 1
     if [ "$(jq length <<<"$commits")" -lt 250 ]; then printf '%s\n' "$commits"; return 0; fi
     cmp="$(api "repos/$repo/compare/$(jq -r .base.sha <<<"$pr")...$(jq -r .head.sha <<<"$pr")?per_page=100" |
         jq -s '{total: (.[0].total_commits // 0), commits: [.[].commits[]]}')" || return 1
-    jq -e '(.commits | length) >= .total' <<<"$cmp" >/dev/null ||
-        { warn "#$n: GitHub compared $(jq '.commits | length' <<<"$cmp") of its $(jq .total <<<"$cmp") commits"; return 1; }
+    jq -e --argjson pr "$pr" --argjson listed "$commits" '
+        ($pr.commits | type == "number")
+        and (.commits | length) == $pr.commits and .total == $pr.commits
+        and .commits[-1].sha == $pr.head.sha
+        and ([.commits[:($listed | length)][].sha] == [$listed[].sha])
+    ' <<<"$cmp" >/dev/null || {
+        warn "#$n: GitHub's comparison ($(jq '.commits | length' <<<"$cmp") commits) is not the pull request's $(jq '.commits' <<<"$pr") commits"
+        return 1
+    }
     jq '.commits' <<<"$cmp"
 }
 
@@ -141,8 +152,9 @@ for n in "${order[@]}"; do
     for l in $who; do spelling[${l,,}]="$l"; done
     who="$who $(jq -r '.[].commit.message' <<<"$commits" | trailer_emails | tr '\n' ' ')"
     # Every pull request this one says it continues credits that one's author.
-    for m in $(jq -r '.body // ""' <<<"$pr" |
-        grep -oiE '(continues|continuing|takes over|took over|supersedes|carries on|rebased from)[[:space:]]+(pull request[[:space:]]+)?#[0-9]+' |
+    # Whole words only ("Discontinues" is not one), and a line break is a space.
+    for m in $(jq -r '.body // ""' <<<"$pr" | tr '\r\n' '  ' |
+        grep -oiE '(^|[^[:alnum:]_])(continues|continuing|takes over|took over|supersedes|carries on|rebased from)[[:space:]]+(pull request[[:space:]]+)?#[0-9]+' |
         grep -oE '[0-9]+$' | awk '!seen[$0]++' || true); do
         [ "$m" != "$n" ] || continue
         old="$(pull "$m")" || die "could not read pull request #$m, which #$n continues"
