@@ -87,8 +87,18 @@ pull() {
 # base that has taken some of them, fails rather than credits other commits.
 pull_commits() {
     local n="$1" pr="$2" commits cmp
+    local count listed
+    count="$(jq -r '.commits | if type == "number" then . else "" end' <<<"$pr")"
+    [ -n "$count" ] || { warn "#$n: GitHub did not say how many commits it has"; return 1; }
     commits="$(api "repos/$repo/pulls/$n/commits?per_page=100" | jq -s 'add // []')" || return 1
-    if [ "$(jq length <<<"$commits")" -lt 250 ]; then printf '%s\n' "$commits"; return 0; fi
+    listed="$(jq length <<<"$commits")"
+    # The list is the whole pull request only when it has every commit GitHub
+    # counts; past 250 it must be full, the start the comparison is held to.
+    if [ "$count" -lt 250 ]; then
+        [ "$listed" -eq "$count" ] && { printf '%s\n' "$commits"; return 0; }
+        warn "#$n: GitHub listed $listed of its $count commits"; return 1
+    fi
+    [ "$listed" -eq 250 ] || { warn "#$n: GitHub listed $listed of its $count commits, not the first 250"; return 1; }
     cmp="$(api "repos/$repo/compare/$(jq -r .base.sha <<<"$pr")...$(jq -r .head.sha <<<"$pr")?per_page=100" |
         jq -s '{total: (.[0].total_commits // 0), commits: [.[].commits[]]}')" || return 1
     jq -e --argjson pr "$pr" --argjson listed "$commits" '
@@ -154,7 +164,7 @@ for n in "${order[@]}"; do
     # Every pull request this one says it continues credits that one's author.
     # Whole words only ("Discontinues" is not one), and a line break is a space.
     for m in $(jq -r '.body // ""' <<<"$pr" | tr '\r\n' '  ' |
-        grep -oiE '(^|[^[:alnum:]_])(continues|continuing|takes over|took over|supersedes|carries on|rebased from)[[:space:]]+(pull request[[:space:]]+)?#[0-9]+' |
+        grep -oiE '(^|[^[:alnum:]_])(continues|continuing|takes[[:space:]]+over|took[[:space:]]+over|supersedes|carries[[:space:]]+on|rebased[[:space:]]+from)[[:space:]]+(pull[[:space:]]+request[[:space:]]+)?#[0-9]+' |
         grep -oE '[0-9]+$' | awk '!seen[$0]++' || true); do
         [ "$m" != "$n" ] || continue
         old="$(pull "$m")" || die "could not read pull request #$m, which #$n continues"

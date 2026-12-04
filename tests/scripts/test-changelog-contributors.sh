@@ -44,7 +44,7 @@ export PATH="$work/bin:$PATH" FAKE_API="$API"
 put() { printf '%s\n' "$2" >"$API/$(printf '%s' "$1" | tr / _).json"; }
 # pr N AUTHOR BODY COMMIT_LOGIN COMMIT_EMAIL COMMIT_MESSAGE
 pr() {
-    put "repos/o/r/pulls/$1" "$(jq -n --arg u "$2" --arg b "$3" '{user: {login: $u}, body: $b}')"
+    put "repos/o/r/pulls/$1" "$(jq -n --arg u "$2" --arg b "$3" '{user: {login: $u}, body: $b, commits: 1}')"
     put "repos/o/r/pulls/$1/commits" "$(jq -n --arg l "$4" --arg e "$5" --arg m "$6" \
         '[{author: (if $l == "" then null else {login: $l} end), commit: {author: {email: $e}, message: $m}}]')"
 }
@@ -190,6 +190,24 @@ if out="$(contributors)"; then
 else
     fail "\"Discontinues #999\" was taken for a takeover"
 fi
+
+# A pull request that reports more commits than its list gave is not read short.
+pr 27 owner "" owner owner@example.com "feat: changing"
+put "repos/o/r/pulls/27" '{"user": {"login": "owner"}, "body": "", "commits": 251, "base": {"sha": "b0"}, "head": {"sha": "c250"}}'
+put "repos/o/r/pulls/27/commits" "$(jq -n "[range(249) | $mine]")"
+fresh
+c "feat: changing (#27)"
+if contributors >/dev/null; then fail "251 reported and 249 listed was read as the whole pull request"; else ok "a list shorter than the reported count fails"; fi
+
+# A phrase of two words may break between them.
+pr 28 owner $'This one takes\n  over #11, and carries\ton #9.' owner owner@example.com "feat: phrases"
+fresh
+c "feat: phrases (#28)"
+out="$(contributors)"
+case "$out" in
+    *'@outsider1: #28 (continuing #11, #9)'*) ok "a takeover phrase may break across a line" ;;
+    *) fail "a takeover phrase across a line was missed: $out" ;;
+esac
 
 # Only the range since the last release counts.
 fresh
