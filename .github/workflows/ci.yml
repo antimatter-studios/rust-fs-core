@@ -133,19 +133,11 @@ jobs:
           done
       - run: cargo build --locked --all-targets
       - uses: ./.github/actions/zfs-guest
-      # AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP ACKNOWLEDGES A REAL GAP.
-      # tests/device_node_size.rs covers the Linux device-size probe's
-      # success path with a loop device, and losetup needs root, which
-      # this runner is not. Without this the test FAILS rather than
-      # skipping quietly -- libtest discards a passing test's output, so
-      # a printed "skipped" line reaches nobody.
-      #
-      # What is still covered on this runner: the probe's FAILURE path,
-      # via /dev/zero, which needs no privileges. What is not: the
-      # success path, i.e. BLKGETSIZE64 returning a real size. macOS
-      # covers its own equivalent in full, unprivileged, via hdiutil.
-      #
-      # To close this rather than acknowledge it, run the suite as root.
+        with:
+          oracle-only: "true"
+      # The Cargo runner sends the loop-device success case and the other
+      # privileged tests to the guest. Keep the explicit acknowledgement
+      # for the workflow's permission check. The guest runs without the opt-out.
       # EXPECT_OVERFLOW_CHECKS ARMS THE ONE CHECK A TEXT SCAN CANNOT DO.
       # This run has no `--release`, so overflow-checks are on, and it is
       # what makes every arithmetic test in this crate mean anything.
@@ -165,13 +157,17 @@ jobs:
       # tests/ci_profile.rs reads this file and fails if no `cargo test`
       # in it runs without `--release` while setting this. See #90.
       - name: test (quiet, budgeted, with an executed-test floor)
-        shell: bash .github/actions/zfs-guest/shell.sh {0}
+        shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
           bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash .github/actions/zfs-guest/ci-runner.sh
+          FS_CORE_SPLIT_MAIN: "1"
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "1"
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
       - name: Destroy the ZFS guest
@@ -464,24 +460,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: ./.github/actions/zfs-guest
-      # THE SAME ACKNOWLEDGEMENT AS THE `test` JOB, and it has to be
-      # here rather than inherited: this job runs the suite too, under
-      # llvm-cov, and it is not root either. Without it
-      # tests/device_node_size.rs fails here while `test` passes, which
-      # is what happened. `tests/ci_acknowledges_the_privilege_gap.rs`
-      # now fails if a job runs the suite without saying this.
-      #
+        with:
+          oracle-only: "true"
       # `-C link-dead-code` keeps every function in the library and in every
       # test binary. Without it llvm-cov warns of mismatched data and leaves
       # those functions out of the report (#443);
       # tests/ci_coverage_links_dead_code.rs says why and holds it here.
       - name: coverage (quiet, budgeted, fail under 90%)
-        shell: bash .github/actions/zfs-guest/shell.sh {0}
+        shell: bash
         run: |
           bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
           bash scripts/core.sh test-floor coverage 488
           bash scripts/transfer-floors.sh coverage
         env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash .github/actions/zfs-guest/ci-runner.sh
+          FS_CORE_SPLIT_MAIN: "1"
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "1"
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           RUSTFLAGS: "-C link-dead-code"
       - name: Destroy the ZFS guest

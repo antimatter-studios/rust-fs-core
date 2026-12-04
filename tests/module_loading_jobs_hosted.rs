@@ -20,6 +20,7 @@ const HOSTED: &str = "ubuntu-24.04";
 const KVM_CLASS: &str = "linux-x64-kvm";
 
 const ZFS_SHELL: &str = "bash .github/actions/zfs-guest/shell.sh {0}";
+const ZFS_RUNNER: &str = "bash .github/actions/zfs-guest/ci-runner.sh";
 const ZFS_SETUP: &str = "./.github/actions/zfs-guest";
 
 fn steps<'a, 'b>(job: &'a Yaml<'b>) -> &'a [Yaml<'b>] {
@@ -28,10 +29,16 @@ fn steps<'a, 'b>(job: &'a Yaml<'b>) -> &'a [Yaml<'b>] {
         .map_or(&[], Vec::as_slice)
 }
 
+fn runs_zfs_step(step: &Yaml) -> bool {
+    field(step, "shell").and_then(Yaml::as_str) == Some(ZFS_SHELL)
+        || field(step, "env")
+            .and_then(|env| field(env, "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"))
+            .and_then(Yaml::as_str)
+            == Some(ZFS_RUNNER)
+}
+
 fn uses_zfs_guest(job: &Yaml) -> bool {
-    steps(job)
-        .iter()
-        .any(|step| field(step, "shell").and_then(Yaml::as_str) == Some(ZFS_SHELL))
+    steps(job).iter().any(runs_zfs_step)
 }
 
 /// This repository's workflow directory.
@@ -211,7 +218,7 @@ fn zfs_tiers_use_the_guest_and_workflows_never_load_host_zfs() {
             let mut tiers = 0;
             for step in steps(job) {
                 prepared |= field(step, "uses").and_then(Yaml::as_str) == Some(ZFS_SETUP);
-                if field(step, "shell").and_then(Yaml::as_str) == Some(ZFS_SHELL) {
+                if runs_zfs_step(step) {
                     assert!(
                         prepared,
                         "{file}: {name} must prepare the guest before running a tier"
