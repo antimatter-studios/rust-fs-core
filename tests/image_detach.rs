@@ -59,7 +59,8 @@ fn listing(images: &[(&Path, &str, &Path)]) -> String {
 /// later detaches exit 0. Returns the program and its detach-count file.
 ///
 /// `info` prints the file `listing`, or `listing.N` when that exists and N
-/// detaches have run. At first `listing` names the test's own image on
+/// detaches have run. It prints and consumes `listing.first` if present.
+/// At first `listing` names the test's own image on
 /// `/dev/disk11`, mounted at `mount` in `dir`.
 fn stand_in(dir: &Path, stderr: &str, failing: usize) -> (PathBuf, PathBuf) {
     let count = dir.join("count");
@@ -74,7 +75,7 @@ fn stand_in(dir: &Path, stderr: &str, failing: usize) -> (PathBuf, PathBuf) {
     let script = format!(
         "#!/bin/sh\necho \"$*\" >> '{a}'\nn=$(cat '{c}' 2>/dev/null || echo 0)\n\
          if [ \"$1\" = info ]; then\n\
-         f='{l}'\nif [ -e \"$f.$n\" ]; then f=\"$f.$n\"; fi\nexec cat \"$f\"\nfi\n\
+         f='{l}'\nif [ -e \"$f.first\" ]; then cat \"$f.first\"; rm \"$f.first\"; exit; fi\nif [ -e \"$f.$n\" ]; then f=\"$f.$n\"; fi\nexec cat \"$f\"\nfi\n\
          n=$((n + 1))\necho \"$n\" > '{c}'\n\
          if [ \"$n\" -le {failing} ]; then cat '{m}' >&2; exit 1; fi\nexit 0\n",
         c = count.display(),
@@ -269,11 +270,17 @@ const ONE_REFUSAL: &str = "info\ndetach /dev/disk11\ninfo\n";
 fn a_refused_detach_is_retried_while_the_image_stays_on_its_node() {
     let _serial = serial();
     let dir = scratch("stays");
-    let (program, _count) = stand_in(&dir, BUSY, 2);
+    let (program, _count) = stand_in(&dir, BUSY, 4);
     detach_node(&dir, &program).expect("busy detach must retry to success");
     assert_eq!(
         args_of(&dir),
-        "info\ndetach /dev/disk11\ninfo\ndetach -force /dev/disk11\ninfo\ndetach -force /dev/disk11\n"
+        concat!(
+            "info\ndetach /dev/disk11\n",
+            "info\ndetach /dev/disk11\n",
+            "info\ndetach /dev/disk11\n",
+            "info\ndetach -force /dev/disk11\n",
+            "info\ndetach -force /dev/disk11\n",
+        )
     );
     fs::remove_dir_all(dir).unwrap();
 }
@@ -307,7 +314,7 @@ fn the_listing_is_read_again_before_every_retry() {
     let result = detach_node(&dir, &program);
     assert_eq!(
         args_of(&dir),
-        "info\ndetach /dev/disk11\ninfo\ndetach -force /dev/disk11\ninfo\n"
+        "info\ndetach /dev/disk11\ninfo\ndetach /dev/disk11\ninfo\n"
     );
     assert!(
         result.is_ok(),
@@ -363,7 +370,7 @@ fn a_detach_by_mount_point_is_retried_only_while_the_image_is_mounted_there() {
     let m = mount.display();
     assert_eq!(
         args_of(&dir),
-        format!("info\ndetach {m}\ninfo\ndetach -force {m}\ninfo\n")
+        format!("info\ndetach {m}\ninfo\ndetach {m}\ninfo\n")
     );
     assert!(
         result.is_ok(),
@@ -453,6 +460,35 @@ fn an_image_that_moved_before_the_first_detach_is_reported_without_a_detach() {
 }
 
 #[test]
+fn a_drop_detaches_its_node_even_while_info_omits_the_image() {
+    let _serial = serial();
+    let dir = scratch("drop-unlisted");
+    let (program, _count) = stand_in(&dir, "", 0);
+    fs::write(
+        dir.join("listing"),
+        listing(&[(&dir.join("other.dmg"), "/dev/disk4", &dir.join("other"))]),
+    )
+    .unwrap();
+    let image_root = dir.join("image-root");
+    fs::create_dir(&image_root).unwrap();
+    let mut image = AttachedImage::new(program.as_os_str(), image_root.clone());
+    image.attached(
+        own_image(&dir),
+        image_root.join("mount"),
+        Some("/dev/disk11".to_owned()),
+    );
+    drop(image);
+    let root_removed = !image_root.exists();
+    let args = args_of(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        args, "info\ninfo\ninfo\ndetach /dev/disk11\n",
+        "drop must recheck the listing and detach only the node returned by attach"
+    );
+    assert!(root_removed);
+}
+
+#[test]
 fn a_listing_that_cannot_be_read_runs_no_detach() {
     let _serial = serial();
     let dir = scratch("first-unreadable");
@@ -486,11 +522,17 @@ fn a_detach_by_mount_point_runs_nothing_when_the_image_is_not_listed() {
 }
 
 #[test]
-fn a_drop_whose_image_already_left_its_node_runs_no_detach() {
+fn a_drop_leaves_a_node_claimed_during_the_info_recheck_alone() {
     let _serial = serial();
     let dir = scratch("first-drop-left");
     let (program, _count) = stand_in(&dir, "", 0);
-    fs::write(dir.join("listing"), listing(&[])).unwrap();
+    fs::write(dir.join("listing.first"), listing(&[])).unwrap();
+    let other = dir.join("other.sparseimage");
+    fs::write(
+        dir.join("listing"),
+        listing(&[(&other, "/dev/disk11", &dir.join("other-mount"))]),
+    )
+    .unwrap();
     let image_root = dir.join("image-root");
     fs::create_dir_all(&image_root).unwrap();
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -501,7 +543,7 @@ fn a_drop_whose_image_already_left_its_node_runs_no_detach() {
             Some("/dev/disk11".to_owned()),
         );
     }));
-    assert_eq!(args_of(&dir), NO_DETACH);
+    assert_eq!(args_of(&dir), "info\ninfo\n");
     assert!(
         outcome.is_ok(),
         "nothing stays attached, so the drop succeeds"
