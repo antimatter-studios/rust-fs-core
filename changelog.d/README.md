@@ -22,7 +22,9 @@ heading follows them. No `#` or `##` headings: the release adds the version.
 
 - `scripts/changelog-check.sh` (in `chore lint` and CI) refuses a malformed
   fragment, and an entry written into `CHANGELOG.md` directly.
-- `scripts/changelog-gather.sh VERSION` is the release step.
+- `scripts/changelog-gather.sh VERSION` is the release step. It ends the
+  section with thanks to the release's outside contributors, from
+  `scripts/changelog-contributors.sh`; it needs `gh` and `jq` for that.
 
 A change no consumer would notice -- tests, CI, documentation -- needs no
 fragment.

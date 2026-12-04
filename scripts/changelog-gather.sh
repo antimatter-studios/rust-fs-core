@@ -28,6 +28,12 @@
 # is added beneath it. Without an Unreleased link, the new version's link
 # goes above the newest one. A file with no compare links gets none.
 #
+# Thanks: when origin is on GitHub, changelog-contributors.sh names the
+# release's outside contributors and the pull requests they worked on, and
+# its `### Thanks to outside contributors` closes the section. It needs gh
+# and jq; when it cannot ask GitHub the gather refuses, changing nothing,
+# and CHANGELOG_CONTRIBUTORS=skip leaves the thanks out on purpose.
+#
 # It refuses, changing nothing, when a fragment is malformed, when there are
 # no fragments (a release describes itself), or when CHANGELOG.md already has
 # a section for VERSION.
@@ -129,6 +135,14 @@ section="$(awk -v vhead="$heading" '
     }
     function emit(h) { printf "\n### %s\n\n%s", h, body[h] }
 ' "${fragments[@]}")"
+
+# The thanks, last in the section.
+if [ "${CHANGELOG_CONTRIBUTORS:-}" != skip ] &&
+    git -C "$ROOT" remote get-url origin 2>/dev/null | grep -qE 'github\.com[:/]'; then
+    thanks="$(FS_CORE_CALLER="$ROOT" bash "$HERE/changelog-contributors.sh")" ||
+        die "could not name the release's outside contributors; nothing was changed (CHANGELOG_CONTRIBUTORS=skip leaves the thanks out)"
+    [ -z "$thanks" ] || section="$section"$'\n\n'"$thanks"
+fi
 
 # Write it in: under the (empty) Unreleased heading, above the newest
 # release, or at the end; then keep the compare links up.
