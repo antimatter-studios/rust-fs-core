@@ -89,6 +89,13 @@ tier_ended() {
 }
 trap 'tier_ended "$?"' EXIT
 
+# Only tiers that invoke libtest directly can opt into a Cargo preflight.
+if [ "${FS_CORE_TIER_PRECOUNT:-0}" = 1 ]; then
+    set -- bash "$HERE/tier-cargo-test.sh" "$META" "$@"
+fi
+# A tier started by this tier's own tests decides for itself.
+unset FS_CORE_TIER_PRECOUNT
+
 set +e
 bash "$HERE/output-budget.sh" \
     --log "$LOG" \

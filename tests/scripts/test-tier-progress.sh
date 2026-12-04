@@ -222,6 +222,101 @@ out="$(bash "$TIER" progress 2>&1)"
 contains "$out" "building" "tier.sh progress lists every tier"
 contains "$out" "testing" "one line each"
 
+# --- a cargo tier with a preflight count ---------------------------------------------
+
+cat > "$SANDBOX/cargo" <<'WORK'
+#!/usr/bin/env bash
+case "$*" in
+    'test --locked --all-targets --no-run')
+        if [ "${FAIL_BUILD:-0}" = 1 ]; then
+            echo '   Compiling a v1.0.0' >&2
+            echo 'error: build failed' >&2
+            exit 101
+        fi
+        printf '\033[1m\033[32m   Compiling\033[0m a v1.0.0\n' >&2
+        echo 'warning: cached build diagnostic' >&2
+        echo '    Finished `test` profile in 2.00s' >&2
+        echo '  Executable tests/a.rs (target/debug/deps/a)' >&2
+        ;;
+    'test --locked --all-targets -- --list --quiet selected')
+        if [ "${FAIL_LIST:-0}" = 1 ]; then
+            printf 'one: test\n'
+            echo 'listing failed' >&2
+            exit 101
+        fi
+        printf 'one: test\ntwo: test\nthree: test\n'
+        ;;
+    'test --locked --all-targets -- --quiet selected')
+        echo 'warning: cached build diagnostic' >&2
+        printf '\033[1m\033[32m    Finished\033[0m `test` profile in 0.01s\n' >&2
+        : > "$SANDBOX/before-tests"
+        [ -z "${FS_CORE_TIER_PRECOUNT+x}" ] || echo 'precount leaked'
+        if [ "${FAIL_RUN:-0}" = 1 ]; then
+            echo 'cargo: an unfamiliar failure' >&2
+            exit 42
+        fi
+        while [ ! -e "$SANDBOX/run-tests" ]; do sleep 0.1; done
+        echo '     Running tests/a.rs (target/debug/deps/a)' >&2
+        printf '\nrunning 1 test\n.\n'
+        echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s'
+        : > "$SANDBOX/first-binary-done"
+        while [ ! -e "$SANDBOX/last-binary" ]; do sleep 0.1; done
+        echo '     Running tests/b.rs (target/debug/deps/b)' >&2
+        printf '\nrunning 2 tests\n..\n'
+        echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'
+        ;;
+    *) exit 98 ;;
+esac
+WORK
+chmod +x "$SANDBOX/cargo"
+FS_CORE_TIER_PRECOUNT=1 PATH="$SANDBOX:$PATH" bash "$TIER" precount precount 13 100000 \
+    -- cargo test --locked --all-targets -- --quiet selected > "$SANDBOX/verdict" 2>&1 &
+tier=$!
+# Also watch the verdict so a missing --precount implementation fails promptly.
+for ((tries = 0; tries < 50; tries++)); do
+    [ -e "$SANDBOX/before-tests" ] && break
+    kill -0 "$tier" 2>/dev/null || break
+    sleep 0.1
+done
+line="$(progress precount 2>&1)"
+contains "$line" 'test  0/3 tests' 'the filtered total is visible before a test binary starts'
+: > "$SANDBOX/run-tests"
+if [ -e "$SANDBOX/before-tests" ]; then
+    wait_for "$SANDBOX/first-binary-done" || bad 'the first binary never finished'
+fi
+contains "$(progress precount 2>&1)" 'test  1/3 tests' 'the total includes binaries that have yet to start'
+: > "$SANDBOX/last-binary"
+wait "$tier"
+same "$?" 0 'the counted tier keeps its status'
+contains "$(progress precount 2>&1)" 'test  3/3 tests' 'the final count agrees with the listing'
+same "$(wc -l < "$SANDBOX/verdict" | tr -d ' ')" 1 'counting still prints one verdict'
+if [ -f "$LOGS/precount.log" ]; then
+    log="$(cat "$LOGS/precount.log")"
+    contains "$log" 'Compiling' 'the crates compiled remain in the log'
+    same "$(awk '/Finished/ { n++ } END { print n+0 }' "$LOGS/precount.log")" 1 'there is only one build summary'
+    same "$(grep -c 'cached build diagnostic' "$LOGS/precount.log")" 1 'a build warning is logged once'
+    lacks "$log" 'Executable' 'the no-run executable list stays out of the log'
+    lacks "$log" 'one: test' 'the test listing stays out of the log'
+    same "$(wc -l < "$LOGS/precount.log" | tr -d ' ')" 13 'the same line budget covers the transcript'
+fi
+
+FAIL_LIST=1 FS_CORE_TIER_PRECOUNT=1 PATH="$SANDBOX:$PATH" bash "$TIER" precount precount 13 100000 \
+    -- cargo test --locked --all-targets -- --quiet selected > "$SANDBOX/verdict" 2>&1
+same "$?" 0 'a failed listing still runs the tests'
+lacks "$(cat "$LOGS/precount.meta")" 'tests_total=' 'a partial listing and the prior total are discarded'
+lacks "$(cat "$LOGS/precount.log")" 'listing failed' 'a listing failure stays out of the transcript'
+
+FAIL_LIST=1 FAIL_RUN=1 FS_CORE_TIER_PRECOUNT=1 PATH="$SANDBOX:$PATH" bash "$TIER" precount precount 13 100000 \
+    -- cargo test --locked --all-targets -- --quiet selected > "$SANDBOX/verdict" 2>&1
+same "$?" 42 'a failed run keeps its own exit status after a failed listing'
+contains "$(cat "$LOGS/precount.log")" 'an unfamiliar failure' 'a failed run keeps its own diagnostic'
+lacks "$(cat "$LOGS/precount.log")" 'precount leaked' 'the setting does not reach the command'
+
+FAIL_BUILD=1 FS_CORE_TIER_PRECOUNT=1 PATH="$SANDBOX:$PATH" bash "$TIER" broken broken 12 100000 \
+    -- cargo test --locked --all-targets -- --quiet selected > "$SANDBOX/verdict" 2>&1
+same "$?" 101 'a failed compile keeps its exit status'
+same "$(cat "$LOGS/broken.log")" "   Compiling a v1.0.0"$'\n''error: build failed' 'a failed compile leaves the diagnostic in the log'
+
 if [ "$fails" -gt 0 ]; then
     echo "test-tier-progress: $fails check(s) failed" >&2
     exit 1
