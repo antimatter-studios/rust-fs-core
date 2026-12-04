@@ -61,6 +61,17 @@ if [ -z "$range" ]; then
 fi
 
 api() { gh api --paginate "$@"; }
+# A pull request, or nothing when GitHub has none by that number (an issue,
+# say: "Continues #451" may name one). Any other failure fails.
+pull() {
+    local out err
+    err="$(mktemp "${TMPDIR:-/tmp}/changelog-contributors.XXXXXX")"
+    if out="$(gh api "repos/$repo/pulls/$1" 2>"$err")"; then
+        rm -f "$err"; printf '%s\n' "$out"; return 0
+    fi
+    if grep -q 'HTTP 404' "$err"; then rm -f "$err"; return 0; fi
+    cat "$err" >&2; rm -f "$err"; return 1
+}
 
 members="$(api "orgs/$org/members" | jq -rs 'add // [] | .[].login')" ||
     die "could not list $org's members"
@@ -92,7 +103,11 @@ done < <(printf '%s' "$log")
 mapfile -t order < <(printf '%s\n' "${order[@]}" | sort -n)
 
 for n in "${order[@]}"; do
-    pr="$(gh api "repos/$repo/pulls/$n")" || die "could not read pull request #$n"
+    pr="$(pull "$n")" || die "could not read pull request #$n"
+    if [ -z "$pr" ]; then
+        warn "#$n is not a pull request; nobody is thanked for it"
+        continue
+    fi
     commits="$(api "repos/$repo/pulls/$n/commits" | jq -s 'add // []')" ||
         die "could not read pull request #$n's commits"
     who="$(jq -r '.user.login' <<<"$pr")"
@@ -107,9 +122,11 @@ for n in "${order[@]}"; do
         grep -oiE '(continues|continuing|takes over|took over|supersedes|carries on|rebased from)[[:space:]]+(pull request[[:space:]]+)?#[0-9]+' |
         head -n 1 | grep -oE '[0-9]+$' || true)"
     if [ -n "$m" ] && [ "$m" != "$n" ]; then
-        old="$(gh api "repos/$repo/pulls/$m")" || die "could not read pull request #$m, which #$n continues"
-        from[$n]="$m"
-        who="$who $(jq -r '.user.login' <<<"$old")"
+        old="$(pull "$m")" || die "could not read pull request #$m, which #$n continues"
+        if [ -n "$old" ]; then
+            from[$n]="$m"
+            who="$who $(jq -r '.user.login' <<<"$old")"
+        fi
     fi
     prs[$n]="${prs[$n]} $who"
 done

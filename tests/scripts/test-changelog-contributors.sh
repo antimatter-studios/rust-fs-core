@@ -33,6 +33,7 @@ cat >"$work/bin/gh" <<'EOF'
 shift
 [ "$1" = --paginate ] && shift
 f="$FAKE_API/$(printf '%s' "$1" | tr / _).json"
+case "$1" in */451) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
 [ -f "$f" ] || { echo "fake gh: no $1" >&2; exit 1; }
 cat "$f"
 EOF
@@ -108,6 +109,14 @@ c $'fix: helped (#12)\n\nCo-authored-by: Someone <who@example.com>'
 out="$(contributors)"
 [ -z "$out" ] && ok "a co-author with no login is not credited" || fail "a co-author with no login was credited: $out"
 grep -q 'who@example.com' "$work/err" && ok "an unresolved co-author is reported" || fail "no warning for an unresolved co-author"
+
+# A number that is an issue, not a pull request, credits no one and stops nothing.
+pr 21 owner "Part of #451. Continues #451's design." owner owner@example.com "fix: a part"
+fresh
+c "fix: a part (#21)"
+c "fix: pushed for an issue (#451)"
+if out="$(contributors)" && [ -z "$out" ]; then ok "an issue's number credits no one and fails nothing"; else fail "an issue's number: $out"; fi
+grep -q '#451 is not a pull request' "$work/err" && ok "a subject naming an issue is reported" || fail "no word about #451"
 
 # Only the range since the last release counts.
 fresh
