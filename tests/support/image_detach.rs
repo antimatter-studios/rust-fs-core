@@ -7,37 +7,55 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Detach attempts before a busy node is reported as still attached.
-pub const ATTEMPTS: u32 = 6;
+const ATTEMPTS: u32 = 6;
+const PLAIN_ATTEMPTS: u32 = 3;
+const INFO_RECHECKS: u32 = 2;
+const CLEANUP_RECHECKS: u32 = 3;
+const RECHECK_DELAY: Duration = Duration::from_millis(100);
 
-/// Detach `device`, which holds `image`, retrying while it reports "Resource
-/// busy" (a scanning app holds the node for a moment). Any other failure, or a
-/// node still busy after the last attempt, returns the tool's stderr.
-///
-/// `hdiutil info` is read before every attempt, the first included. The node may
-/// have been released and given to another image since the attach or the last
-/// refusal, so a detach runs only while the listing still names `image` on
-/// `device`. An image that is no longer listed is no longer attached, which is
-/// success. An image listed elsewhere, or a listing that cannot be read, is an
-/// error.
-pub fn detach(program: &OsStr, image: &Path, device: &OsStr) -> Result<(), String> {
+/// Detach when the listing confirms ownership of the target.
+pub fn detach(program: &OsStr, image: &Path, target: &OsStr) -> Result<(), String> {
+    detach_checked(program, image, target, None)
+}
+
+/// When a recent attach returned the node, allow for a delayed listing.
+fn detach_checked(
+    program: &OsStr,
+    image: &Path,
+    target: &OsStr,
+    mut unconfirmed_node: Option<&str>,
+) -> Result<(), String> {
+    let mut info_rechecks = INFO_RECHECKS;
     for attempt in 1..=ATTEMPTS {
-        let listing = info(program)?;
-        if !listed_on(&listing, image, device)? {
-            eprintln!(
-                "hdiutil info did not list {} before detach attempt {attempt} of {}; \
-                 no detach run:\n{listing}",
-                image.display(),
-                Path::new(device).display()
-            );
-            return Ok(());
+        loop {
+            let listing = info(program)?;
+            if listed_on(&listing, image, target)? {
+                // Now that info has shown this attachment, disappearance means
+                // it has left the node. Never fall back to the receipt again.
+                unconfirmed_node = None;
+                break;
+            }
+            let Some(node) = unconfirmed_node else {
+                return Ok(());
+            };
+            if lists_node(&listing, node) {
+                // The image is absent and another entry claims this node.
+                return Ok(());
+            }
+            if info_rechecks == 0 {
+                // Attach succeeded on this node. Its listing can lag behind.
+                break;
+            }
+            info_rechecks -= 1;
+            std::thread::sleep(RECHECK_DELAY);
         }
         let mut command = Command::new(program);
         command.arg("detach");
-        if attempt > 1 {
+        if attempt > PLAIN_ATTEMPTS {
             command.arg("-force");
         }
         let output = command
-            .arg(device)
+            .arg(target)
             .output()
             .map_err(|error| error.to_string())?;
         if output.status.success() {
@@ -50,6 +68,16 @@ pub fn detach(program: &OsStr, image: &Path, device: &OsStr) -> Result<(), Strin
         std::thread::sleep(Duration::from_millis(200 * u64::from(attempt)));
     }
     unreachable!("the loop returns on its last attempt")
+}
+
+/// Whether any entry lists the whole node or one of its partitions.
+fn lists_node(listing: &str, node: &str) -> bool {
+    listing
+        .lines()
+        .filter(|line| line.starts_with("/dev/disk"))
+        .filter_map(|line| line.split_whitespace().next())
+        .filter_map(|entry| entry.strip_prefix(node))
+        .any(|suffix| suffix.is_empty() || suffix.starts_with('s'))
 }
 
 /// Everything `program info` lists.
@@ -111,16 +139,23 @@ fn listed_on(listing: &str, image: &Path, target: &OsStr) -> Result<bool, String
 
 /// Detach what one attach reported: its whole-disk `device` node when attach
 /// named one, otherwise the `mount` point, which detaches the same image.
+/// With a known node, allow for a delayed listing before the first confirmation.
+/// Recheck ownership before every retry and force only after plain attempts.
 pub fn detach_attached(
     program: &OsStr,
     image: &Path,
     device: Option<&str>,
     mount: &OsStr,
 ) -> Result<(), String> {
-    match device {
-        Some(node) => detach(program, image, OsStr::new(node)),
-        None => detach(program, image, mount),
+    let Some(node) = device else {
+        return detach(program, image, mount);
+    };
+    if !node.strip_prefix("/dev/disk").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err(format!("invalid whole-disk device from attach: {node}"));
     }
+    detach_checked(program, image, OsStr::new(node), Some(node))
 }
 
 /// One DiskImages attachment owned by one test. Dropping it detaches the
@@ -184,6 +219,24 @@ impl Drop for AttachedImage {
                 panic!("{message}");
             }
         }
-        std::fs::remove_dir_all(&self.root).unwrap();
+        for attempt in 0..=CLEANUP_RECHECKS {
+            match std::fs::remove_dir_all(&self.root) {
+                Ok(()) => return,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ResourceBusy
+                        && attempt < CLEANUP_RECHECKS =>
+                {
+                    std::thread::sleep(RECHECK_DELAY);
+                }
+                Err(error) => {
+                    let message = format!("could not remove {}: {error}", self.root.display());
+                    if std::thread::panicking() {
+                        eprintln!("{message}");
+                        return;
+                    }
+                    panic!("{message}");
+                }
+            }
+        }
     }
 }
