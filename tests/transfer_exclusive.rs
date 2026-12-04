@@ -682,6 +682,11 @@ fn a_run_that_is_killed_aborts_or_panics_leaves_no_loop_device_mount_or_folder()
                 }
             };
             if let Some(report) = line.strip_prefix("ready=") {
+                // Killing the run can let setup finish and report again.
+                // Keep the snapshot that triggered the kill.
+                if ready.is_some() {
+                    continue;
+                }
                 ready = Some(report.to_string());
                 if inside.is_none() {
                     let found = outside_the_namespace(report.split(' ').next().unwrap());
