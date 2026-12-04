@@ -294,7 +294,7 @@ tasks:
         bash scripts/prove.sh
         --not-covered "test / macos-latest"
         --not-covered "test / windows-latest"
-        lint check:ci-gate test:scripts check:build check:package test:debug
+        lint check:ci-gate check:release-gate test:scripts check:build check:package test:debug
         check:doc coverage check:msrv check:semver
 
   check:build:
