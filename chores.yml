@@ -330,6 +330,13 @@ tasks:
     cmds:
       - bash scripts/core.sh ci-gate
 
+  check:release-gate:
+    desc: release.yml attests the crate it publishes (and, in a driver, calls release-cli at the pinned core tag)
+    # Every repository in the family runs the same script, from its core
+    # sibling: `bash ../rust-fs-core/scripts/release-gate.sh`.
+    cmds:
+      - bash scripts/core.sh release-gate
+
   check:semver:
     desc: Refuse a public-API break the version in Cargo.toml does not declare
     # Against the newest version on crates.io, with cargo-semver-checks: a
