@@ -89,10 +89,13 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   # The test suite runs once per platform, as three jobs rather than a matrix,
-  # so each platform has its own gate and picks its own runner.
-  # The ZFS profile needs linux-x64-kvm. VPS runners lack KVM, and the
-  # gate falls back to GitHub's ubuntu-24.04 when no KVM runner is available.
-  # tests/module_loading_jobs_hosted.rs holds this.
+  # so each platform has its own gate and picks its own runner. On Linux the
+  # `coverage` job IS that run: it runs the debug tier's selection (every
+  # target, features cli,layers,test-support, overflow checks on, the same
+  # floors) inside the ZFS guest, instrumented. `test / ubuntu-latest` ran the
+  # same tests a second time in a second guest, so it now keeps only what
+  # coverage cannot do: the plain build, clippy in both shapes and the docs.
+  # Without a guest it needs no KVM, so it asks the gate for linux-x64.
   test-linux-gate:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
@@ -102,7 +105,7 @@ jobs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
       - id: pick
-        run: runner-gate pick linux-x64-kvm
+        run: runner-gate pick linux-x64
 
   test-linux:
     name: test / ubuntu-latest
@@ -127,55 +130,6 @@ jobs:
         shell: bash
         run: bash scripts/package-contents.sh
       - run: cargo build --locked --all-targets
-      - uses: ./.github/actions/zfs-guest
-        with:
-          oracle-only: "true"
-      # The Cargo runner sends the loop-device success case and the other
-      # privileged tests to the guest. Keep the explicit acknowledgement
-      # for the workflow's permission check. The guest runs without the opt-out.
-      # EXPECT_OVERFLOW_CHECKS ARMS THE ONE CHECK A TEXT SCAN CANNOT DO.
-      # This run has no `--release`, so overflow-checks are on, and it is
-      # what makes every arithmetic test in this crate mean anything.
-      # Measured: a temporary `black_box(250u8) + black_box(10u8)`
-      # panicked under `cargo test --locked` and passed under `cargo test
-      # --locked --release`.
-      #
-      # The variable tells `overflow_checks::the_build_the_gate_asked_to
-      # _check_does_check` in src/lib.rs that THIS is the run that must
-      # trap an overflow -- asking the build directly rather than
-      # inferring it from which spellings of "disabled" happen to be
-      # absent from Cargo.toml. It is declared here rather than inline as
-      # `VAR=1 cargo test` because this job also runs on windows-latest,
-      # where that prefix is a PowerShell syntax error.
-      #
-      # Do not add `--release` to this run, and do not drop the variable:
-      # tests/ci_profile.rs reads this file and fails if no `cargo test`
-      # in it runs without `--release` while setting this. See #90.
-      - name: test (quiet, budgeted, with an executed-test floor)
-        shell: bash
-        run: |
-          # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
-          bash scripts/core.sh test-floor debug 488
-          bash scripts/transfer-floors.sh debug
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash .github/actions/zfs-guest/ci-runner.sh
-          FS_CORE_SPLIT_MAIN: "1"
-          CARGO_BUILD_JOBS: "2"
-          RUST_TEST_THREADS: "1"
-          AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
-          EXPECT_OVERFLOW_CHECKS: "1"
-      - name: Destroy the ZFS guest
-        if: always() && env.FLTH_VM_PROFILE == 'zfs'
-        run: bash .github/actions/zfs-guest/destroy.sh
-      - name: keep the full test transcript
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tier-logs-test-ubuntu-latest
-          path: tmp/logs/
-          if-no-files-found: warn
-          retention-days: 7
       # Twice: once as a consumer's static library builds this crate (no
       # features), and once with the `cli` feature the tools turn on, so a
       # lint in either shape is caught.
@@ -454,10 +408,16 @@ jobs:
       # test binary. Without it llvm-cov warns of mismatched data and leaves
       # those functions out of the report (#443);
       # tests/ci_coverage_links_dead_code.rs says why and holds it here.
+      #
+      # This is Linux's only run of the suite. It selects what the debug tier
+      # selects on macOS and Windows -- every target, and test-support, whose
+      # 24 library tests it did not run before -- and llvm-cov builds the dev
+      # profile, so overflow checks are on and EXPECT_OVERFLOW_CHECKS arms the
+      # check in src/lib.rs here too.
       - name: coverage (quiet, budgeted, fail under 90%)
         shell: bash
         run: |
-          bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
+          bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --all-targets --features cli,layers,test-support --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
           bash scripts/core.sh test-floor coverage 488
           bash scripts/transfer-floors.sh coverage
         env:
@@ -466,6 +426,7 @@ jobs:
           CARGO_BUILD_JOBS: "2"
           RUST_TEST_THREADS: "1"
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
+          EXPECT_OVERFLOW_CHECKS: "1"
           RUSTFLAGS: "-C link-dead-code"
       - name: Destroy the ZFS guest
         if: always() && env.FLTH_VM_PROFILE == 'zfs'
