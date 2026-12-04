@@ -92,10 +92,66 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   # The test suite runs once per platform, as three jobs rather than a matrix,
-  # so each platform has its own gate and picks its own runner.
-  # The ZFS profile needs linux-x64-kvm. VPS runners lack KVM, and the
-  # gate falls back to GitHub's ubuntu-24.04 when no KVM runner is available.
-  # tests/module_loading_jobs_hosted.rs holds this.
+  # so each platform has its own gate and picks its own runner. On Linux the
+  # `coverage` job IS that run: it runs the debug tier's selection (every
+  # target, features cli,layers,test-support, overflow checks on, the same
+  # floors) inside the ZFS guest, instrumented. `test / ubuntu-latest` ran the
+  # same tests a second time in a second guest, so it now keeps only what
+  # coverage cannot do: the plain build, clippy in both shapes and the docs.
+  # Without a guest it needs no KVM, so it asks the gate for linux-x64.
+  test-linux-gate:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  test-linux:
+    name: test / ubuntu-latest
+    needs: [changes, test-linux-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.test-linux-gate.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-packages.sh build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: clippy, rustfmt
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: verify the packaged family scripts
+        # `chore check:package` runs the same script.
+        shell: bash
+        run: bash scripts/package-contents.sh
+      - run: cargo build --locked --all-targets
+      # Twice: once as a consumer's static library builds this crate (no
+      # features), and once with the `cli` feature the tools turn on, so a
+      # lint in either shape is caught.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+      # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
+      # reaches main unseen unless warnings are denied here. Two did (#88).
+      # Declared through `env:` rather than an inline `VAR=... cargo doc`
+      # because this job also runs on windows-latest.
+      - run: cargo doc --no-deps --locked --features cli,layers
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
   test-macos-gate:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
@@ -422,6 +478,12 @@ jobs:
       # test binary. Without it llvm-cov warns of mismatched data and leaves
       # those functions out of the report (#443);
       # tests/ci_coverage_links_dead_code.rs says why and holds it here.
+      #
+      # This is Linux's only run of the suite. It selects what the debug tier
+      # selects on macOS and Windows -- every target, and test-support, whose
+      # 24 library tests it did not run before -- and llvm-cov builds the dev
+      # profile, so overflow checks are on and EXPECT_OVERFLOW_CHECKS arms the
+      # check in src/lib.rs here too.
       - name: coverage (quiet, budgeted, fail under 90%)
         shell: bash
         run: |
@@ -574,7 +636,7 @@ jobs:
 
   ci-ok-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -599,7 +661,7 @@ jobs:
     # ask it for AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP -- it never runs the
     # suite, so it has no privilege gap to acknowledge.
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded
