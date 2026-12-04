@@ -19,6 +19,10 @@ name: release-cli
 #       toolchain: 1.95.0
 #       windows: true    # optional, off by default: see the package jobs
 #
+# core-ref names the same tag as the `@<sha>` above. Every script a job runs
+# comes from that clone, not from the caller's checkout, so an older core-ref
+# can lack a script this file needs.
+#
 # Everything about WHAT is shipped is the caller's, in its Cargo.toml
 # (`[package.metadata.package-cli]`, read by scripts/package-cli.sh); this
 # file decides only HOW: which platforms, in what order, and with which
@@ -89,10 +93,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh build-essential
-
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -110,6 +110,12 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+
+      # From the sibling, like package-cli.sh: the checkout above is the
+      # caller's, and a caller carries none of core's scripts.
+      - name: C toolchain for the gated runner
+        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
@@ -201,10 +207,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh build-essential
-
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -222,6 +224,12 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+
+      # From the sibling, like package-cli.sh: the checkout above is the
+      # caller's, and a caller carries none of core's scripts.
+      - name: C toolchain for the gated runner
+        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
@@ -323,10 +331,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh build-essential
-
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -344,6 +348,12 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+
+      # From the sibling, like package-cli.sh: the checkout above is the
+      # caller's, and a caller carries none of core's scripts.
+      - name: C toolchain for the gated runner
+        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
@@ -437,10 +447,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh build-essential
-
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -458,6 +464,12 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+
+      # From the sibling, like package-cli.sh: the checkout above is the
+      # caller's, and a caller carries none of core's scripts.
+      - name: C toolchain for the gated runner
+        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
