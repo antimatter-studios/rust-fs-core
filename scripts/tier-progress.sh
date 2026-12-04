@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tier-progress.sh [TIER]
+# tier-progress.sh [TIER | --guest]
 # tier-progress.sh --record TIER
 #
 # How far the tiers of the repository it is run from have got, one line each,
@@ -29,8 +29,8 @@
 #
 # The percentage stays at 99 until the tier has ended, and only then reads 100.
 # `running` or `dead` comes from the recorded process, so it says `dead` when
-# asked from another machine than the tier's, such as the host about a tier in a
-# guest. A process killed outright leaves `dead`.
+# asked from another machine than the tier's. Query inside the guest with
+# --guest to read the guest's PIDs and logs. A process killed outright leaves `dead`.
 set -uo pipefail
 
 CALLER="${FS_CORE_CALLER:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
@@ -241,6 +241,36 @@ report() {
         "$name" "$state" "${phase:+$phase  }" "$amount" "$max" "$unit" "$p" "${failed:-0}" \
         "$(pretty "$elapsed")" "$eta"
 }
+
+# The harness pins each ready run's mount namespace here. Enter it to read
+# that run's /repo, including guest-test's private copy. Pass this reader on
+# stdin so the other checkout needs only the tier's logs and metadata.
+report_guest() {
+    local state="${FS_CORE_GUEST_RUN_STATE:-/run/fs-linux-test-harness-runs}"
+    local ns run snapshot found=0
+    if [ "${FLTH_GUEST:-}" != 1 ]; then
+        echo "tier-progress: run progress --guest in the shared Linux guest (vm.sh exec)." >&2
+        return 2
+    fi
+    for ns in "$state"/ns/*; do
+        [ -f "$ns" ] || continue
+        run="${ns##*/}"
+        case "$run" in *-worktree) continue ;; esac
+        [ -f "$state/ready.$run" ] || continue
+        found=1
+        if snapshot="$(nsenter --mount="$ns" -- env FS_CORE_CALLER=/repo bash -s < "${BASH_SOURCE[0]}" 2>/dev/null)"; then
+            printf '%s\n' "$snapshot" | awk -v run="$run" '{ print run "  " $0 }'
+        else
+            printf '%s  progress unavailable: could not read run namespace\n' "$run"
+        fi
+    done
+    [ "$found" = 1 ] || echo "tier-progress: no ready suite runs in the shared guest"
+}
+
+if [ "${1:-}" = --guest ]; then
+    report_guest
+    exit
+fi
 
 if [ "${1:-}" = --record ]; then
     record "${2:?tier-progress: --record needs a tier}"
