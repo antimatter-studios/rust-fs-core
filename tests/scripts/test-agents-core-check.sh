@@ -14,7 +14,7 @@ expect() {
     local what="$1" want="$2" message="$3" output status
     output="$(FS_CORE_CALLER="$SANDBOX" bash "$SCRIPT" 2>&1)"
     status=$?
-    if [ "$status" -eq "$want" ] && printf '%s\n' "$output" | grep -qF "$message"; then
+    if [ "$status" -eq "$want" ] && grep -qF "$message" <<<"$output"; then
         ok "$what"
     else
         fail "$what: expected exit $want and '$message'; got exit $status: $output"

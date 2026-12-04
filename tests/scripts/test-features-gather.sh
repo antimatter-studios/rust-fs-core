@@ -167,7 +167,7 @@ refused() {
     out="$(gather "$@")"
     status=$?
     after="$(snapshot)"
-    if [ "$status" -ne 0 ] && [ "$before" = "$after" ] && printf '%s' "$out" | grep -q -F -- "$must"; then
+    if [ "$status" -ne 0 ] && [ "$before" = "$after" ] && grep -q -F -- "$must" <<<"$out"; then
         ok "$what: refused, nothing changed"
     else
         fail "$what: status $status, changed: $([ "$before" = "$after" ] && echo no || echo yes), wanted '$must' in: $out"
