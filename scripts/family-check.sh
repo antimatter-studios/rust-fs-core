@@ -63,7 +63,7 @@ if [ "$CALLER" != "$CORE" ]; then
             | grep -vE ':[0-9]+:[[:space:]]*#' \
             | while IFS= read -r line; do
                 rest="$(printf '%s' "$line" | sed -E "s#(rust-fs-core|FS_CORE_ROOT\}?)/scripts/($alternation)\.sh##g")"
-                printf '%s' "$rest" | grep -qE "scripts/($alternation)\.sh" && printf '%s\n' "$line"
+                grep -qE "scripts/($alternation)\.sh" <<<"$rest" && printf '%s\n' "$line"
               done || true)"
         if [ -n "$hits" ]; then
             fail "these run a local copy instead of ../rust-fs-core/scripts in place:"$'\n'"${hits//$CALLER\//}"
