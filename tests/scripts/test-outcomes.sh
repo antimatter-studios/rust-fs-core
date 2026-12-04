@@ -178,6 +178,64 @@ else
     ok "tier-outcomes.sh fails when a tier has no log"
 fi
 
+# From CI run 47323201897, tier-logs-test-ubuntu-latest/debug.log.
+# Keep both main.rs passes and the next Cargo target to check attribution.
+cat > "$work/split-main.log" <<'LOG'
+     Running tests/main.rs (target/debug/deps/main-e7e9369d3f1cd101)
+
+running 718 tests
+test result: ok. 718 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 77.38s
+
+Starting the 1536M RAM ZFS guest for:
+  device_node_size::linux::a_loop_device_reports_its_real_length
+  transfer_alias_edges::distinct_device_nodes_compare_device_numbers_within_their_kind
+  transfer_exclusive::a_refusing_zpool_does_not_refuse_a_transfer_when_no_pool_is_imported
+  transfer_exclusive::a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported
+  transfer_exclusive::btrfs_members_refuse_import_and_unrelated_devices_stay_usable
+  transfer_exclusive::failed_host_mount_probes_refuse_import_with_input_unread
+  transfer_exclusive::host_mounted_images_and_devices_refuse_import_with_input_unread
+  transfer_exclusive::host_read_write_mounts_warn_on_export_stderr_and_read_only_mounts_do_not
+  transfer_exclusive::zfs_pool_members_refuse_import_and_unrelated_devices_stay_usable
+running 9 tests
+test device_node_size::linux::a_loop_device_reports_its_real_length ... ok
+test transfer_alias_edges::distinct_device_nodes_compare_device_numbers_within_their_kind ... ok
+test transfer_exclusive::a_refusing_zpool_does_not_refuse_a_transfer_when_no_pool_is_imported ... ok
+test transfer_exclusive::a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported ... ok
+test transfer_exclusive::btrfs_members_refuse_import_and_unrelated_devices_stay_usable ... ok
+test transfer_exclusive::failed_host_mount_probes_refuse_import_with_input_unread ... ok
+test transfer_exclusive::host_mounted_images_and_devices_refuse_import_with_input_unread ... ok
+test transfer_exclusive::host_read_write_mounts_warn_on_export_stderr_and_read_only_mounts_do_not ... ok
+test transfer_exclusive::zfs_pool_members_refuse_import_and_unrelated_devices_stay_usable ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 4.78s
+
+     Running tests/transfer_bounded.rs (target/debug/deps/transfer_bounded-86b1660ea02826f4)
+
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.30s
+LOG
+want_split=$(
+    {
+        printf '%s\n' $'tests/main.rs\t718 passed; 0 failed; 0 ignored'
+        awk '/^  [^ ]+$/ { printf "tests/main.rs::%s\tok\n", $1 }' "$work/split-main.log"
+        printf '%s\n' $'tests/transfer_bounded.rs\t1 passed; 0 failed; 0 ignored'
+    } | LC_ALL=C sort
+)
+if got=$(python3 -I "$TOOL" list "$work/split-main.log") && [ "$got" = "$want_split" ]; then
+    ok "the split ZFS guest pass uses the main target and preserves later targets"
+else
+    fail "the split ZFS guest pass uses the main target and preserves later targets"
+fi
+
+sed '/^Starting the .* ZFS guest for:$/d' "$work/split-main.log" > "$work/unmarked-main.log"
+if python3 -I "$TOOL" list "$work/unmarked-main.log" >/dev/null 2>"$work/unmarked-main.err" ||
+   ! grep -q 'multiple test blocks for tests/main.rs' "$work/unmarked-main.err"; then
+    fail "an extra block without a ZFS guest marker is refused"
+else
+    ok "an extra block without a ZFS guest marker is refused"
+fi
+
 : > "$work/empty.log"
 if python3 -I "$TOOL" list "$work/empty.log" >/dev/null 2>&1; then
     fail "a log with no tests is refused"

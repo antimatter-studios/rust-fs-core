@@ -40,6 +40,8 @@ import sys
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RUNNING = re.compile(r"^\s+Running (.+?)(?: \([^()]*\))?$")
 DOCTESTS = re.compile(r"^\s+(Doc-tests \S+)$")
+ZFS_GUEST = re.compile(r"^Starting the \S+ RAM ZFS guest for:$")
+GUEST_TARGET = "tests/main.rs [ZFS guest]"
 COUNT = re.compile(r"^running (\d+) tests?$")
 OUTCOME = re.compile(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:, .*)?$")
 RESULT = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
@@ -65,15 +67,26 @@ def parse(path):
                 seen[target] = 0
                 failed[target] = []
                 continue
+            if ZFS_GUEST.match(line):
+                if target != "tests/main.rs" or target not in results or GUEST_TARGET in expected:
+                    raise SystemExit(f"test-outcomes: {path}: ZFS guest marker without a completed host pass")
+                target = GUEST_TARGET
+                expected[target] = None
+                seen[target] = 0
+                failed[target] = []
+                continue
             m = COUNT.match(line)
-            if m and target is not None and expected[target] is None:
+            if m and target is not None:
+                if expected[target] is not None:
+                    raise SystemExit(f"test-outcomes: {path}: multiple test blocks for {target}")
                 expected[target] = int(m.group(1))
                 continue
             m = OUTCOME.match(line)
             if m:
                 if target is None:
                     raise SystemExit(f"test-outcomes: {path}: a test outcome before any target: {line}")
-                name = f"{target}::{m.group(1)}"
+                source = "tests/main.rs" if target == GUEST_TARGET else target
+                name = f"{source}::{m.group(1)}"
                 if name in outcomes:
                     raise SystemExit(f"test-outcomes: {path}: two outcomes for {name}")
                 outcomes[name] = m.group(2)
@@ -91,6 +104,8 @@ def parse(path):
             raise SystemExit(f"test-outcomes: {path}: {target} has no `running N tests` line")
         if seen[target] == want:
             continue
+        if target == GUEST_TARGET:
+            raise SystemExit(f"test-outcomes: {path}: expected {want} named ZFS guest outcomes")
         if seen[target] != 0 or target not in results:
             raise SystemExit(
                 f"test-outcomes: {path}: {target} ran {want} tests but {seen[target]} outcomes were found")
