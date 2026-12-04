@@ -678,6 +678,222 @@ fn an_encoded_file_walks_as_stored_bytes_and_plans_as_decoded_ones() {
 }
 
 #[test]
+fn an_encoded_plan_decodes_disjoint_sources_in_list_order() {
+    use fs_core::layers::{Encoding, ExtentWalkWithRanges, SalvageError, WalkEnd, WalkRun};
+
+    let volume = open();
+    let salvage = volume.salvage().unwrap();
+    let candidates = salvage.all_candidates().unwrap();
+    let packed = candidates
+        .iter()
+        .find(|c| c.name.as_deref() == Some("packed.txt"))
+        .unwrap();
+    let stored = salvage.walk_extents(packed).unwrap().extents[0].source;
+    let sources = [
+        Extent::new(stored.offset + 10, 4),
+        Extent::new(stored.offset, 4),
+    ];
+    let plan: Plan = serde_json::from_value(serde_json::json!({
+        "steps": [{"encoded-ranges": {
+            "sources": sources,
+            "encoding": {"codec": "reverse", "decoded": 8, "length": 8}
+        }}]
+    }))
+    .unwrap();
+    let walk = ExtentWalkWithRanges {
+        extents: vec![WalkRun::EncodedRanges {
+            offset: 0,
+            sources: sources.to_vec(),
+            encoding: Encoding::whole("reverse", 8),
+        }],
+        claimed: 8,
+        end: WalkEnd::Complete,
+    };
+    assert_eq!(walk.sources().collect::<Vec<_>>(), sources);
+    assert_eq!(walk.plan(), plan);
+    let promoted = salvage.walk_extents_with_ranges(packed).unwrap();
+    assert_eq!(
+        promoted.plan(),
+        salvage.walk_extents(packed).unwrap().plan()
+    );
+
+    let mut out = Vec::new();
+    let report = salvage.materialize(&plan, &mut out).unwrap();
+    assert!(report.ranges[0].encoded);
+    assert!(report.ranges[0].readable);
+    assert_eq!(report.source_of(0), None);
+    let mut concatenated = Vec::new();
+    for source in sources {
+        let mut bytes = [0; 4];
+        assert_eq!(salvage.read_extent(source, 0, &mut bytes).unwrap(), 4);
+        concatenated.extend_from_slice(&bytes);
+    }
+    concatenated.reverse();
+    assert_eq!(out, concatenated);
+
+    let encoding = Encoding::whole("reverse", 8);
+    let mut middle = [0; 4];
+    assert_eq!(
+        salvage
+            .read_encoded_ranges(&sources, &encoding, 2, &mut middle)
+            .unwrap(),
+        4
+    );
+    assert_eq!(middle, out[2..6]);
+    assert_eq!(
+        salvage
+            .read_encoded_ranges(&sources, &encoding, 8, &mut middle)
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        salvage.read_encoded_ranges(&sources, &encoding, 9, &mut middle),
+        Err(SalvageError::Bounds)
+    ));
+
+    let reversed = Plan::new(vec![PlanStep::EncodedRanges {
+        sources: sources.into_iter().rev().collect(),
+        encoding,
+    }]);
+    assert_ne!(plan.digest(), reversed.digest());
+    let mut overlapping = plan;
+    overlapping.steps.push(PlanStep::Extent(sources[1]));
+    let check = salvage.check_plan(&overlapping).unwrap();
+    assert_eq!(check.overlaps.len(), 1);
+    assert_eq!(check.overlaps[0].source, sources[1]);
+}
+
+#[test]
+fn encoded_ranges_report_a_later_short_read_in_virtual_coordinates() {
+    use fs_core::layers::{Encoding, Salvage, SalvageError};
+    use fs_core::{BlockRead, Error};
+
+    struct Truncated;
+    impl BlockRead for Truncated {
+        fn read_at(&self, offset: u64, output: &mut [u8]) -> fs_core::Result<()> {
+            match offset {
+                8 => {
+                    output.copy_from_slice(b"abcd");
+                    Ok(())
+                }
+                24 => {
+                    output[0] = b'e';
+                    Err(Error::ShortRead {
+                        offset,
+                        want: output.len(),
+                        got: 1,
+                    })
+                }
+                _ => panic!("unexpected physical read at {offset}"),
+            }
+        }
+
+        fn size_bytes(&self) -> u64 {
+            32
+        }
+    }
+
+    let salvage = Salvage::new(open().adapter().unwrap(), &Truncated);
+    let sources = vec![Extent::new(8, 4), Extent::new(24, 4)];
+    let encoding = Encoding::whole("reverse", 8);
+    let plan = Plan::new(vec![PlanStep::EncodedRanges {
+        sources: sources.clone(),
+        encoding: encoding.clone(),
+    }]);
+
+    let mut output = Vec::new();
+    let report = salvage.materialize(&plan, &mut output).unwrap();
+    assert_eq!(output, [0; 8]);
+    assert_eq!(report.unreadable().collect::<Vec<_>>(), [Extent::new(0, 8)]);
+    assert!(report.ranges[0].encoded);
+
+    let err = salvage
+        .read_encoded_ranges(&sources, &encoding, 0, &mut [0; 8])
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SalvageError::Device(Error::ShortRead {
+                offset: 0,
+                want: 8,
+                got: 5
+            })
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn encoded_ranges_report_the_contiguous_spans_shared_by_two_steps() {
+    use fs_core::layers::{Encoding, PlanOverlap};
+
+    let volume = open();
+    let salvage = volume.salvage().unwrap();
+    let step = |sources| PlanStep::EncodedRanges {
+        sources,
+        encoding: Encoding::whole("reverse", 1),
+    };
+    let plan = Plan::new(vec![
+        step(vec![
+            Extent::new(32, 4),
+            Extent::new(8, 4),
+            Extent::new(10, 4),
+            Extent::new(14, 2),
+        ]),
+        step(vec![Extent::new(9, 6), Extent::new(30, 4)]),
+    ]);
+
+    let check = salvage.check_plan(&plan).unwrap();
+    assert_eq!(
+        check.overlaps,
+        [
+            PlanOverlap {
+                first: 0,
+                second: 1,
+                source: Extent::new(9, 6)
+            },
+            PlanOverlap {
+                first: 0,
+                second: 1,
+                source: Extent::new(32, 2)
+            },
+        ]
+    );
+}
+
+#[test]
+fn encoded_plan_ranges_refuse_bounds_and_overflow() {
+    use fs_core::layers::SalvageError;
+
+    for (sources, size) in [
+        (vec![Extent::new(0, 1), Extent::new(8, 1)], 8),
+        (vec![Extent::new(u64::MAX, 1)], u64::MAX),
+        (vec![Extent::new(0, u64::MAX), Extent::new(0, 1)], u64::MAX),
+        (vec![], 8),
+        (vec![Extent::new(0, 0)], 8),
+    ] {
+        let plan: Plan = serde_json::from_value(serde_json::json!({
+            "steps": [{"encoded-ranges": {
+                "sources": sources,
+                "encoding": {"codec": "reverse", "decoded": 1, "length": 1}
+            }}]
+        }))
+        .unwrap();
+        assert!(matches!(plan.validate(size), Err(SalvageError::Bounds)));
+    }
+    let bad_decoded = Plan::new(vec![PlanStep::EncodedRanges {
+        sources: vec![Extent::new(0, 1)],
+        encoding: fs_core::layers::Encoding {
+            codec: "reverse".into(),
+            decoded: u64::MAX,
+            offset: u64::MAX,
+            length: 1,
+        },
+    }]);
+    assert!(matches!(bad_decoded.validate(8), Err(SalvageError::Bounds)));
+}
+
+#[test]
 fn a_geometry_hypothesis_builds_an_adapter_without_the_superblock() {
     let volume = open();
     let hypotheses = volume.hypotheses().unwrap();

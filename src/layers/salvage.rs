@@ -473,27 +473,153 @@ impl ExtentWalk {
     /// A complete walk's plan is exactly `claimed` bytes long; an incomplete
     /// one ends at the last byte the walk reached.
     pub fn plan(&self) -> Plan {
-        let mut steps = Vec::new();
-        let mut at = 0u64;
-        for extent in &self.extents {
-            if extent.offset > at {
-                steps.push(PlanStep::Zeros(extent.offset - at));
-            }
-            steps.push(match (&extent.encoded, extent.uninitialized) {
-                (_, true) => PlanStep::Zeros(extent.length()),
-                (Some(encoding), false) => PlanStep::Encoded {
-                    source: extent.source,
-                    encoding: encoding.clone(),
-                },
-                (None, false) => PlanStep::Extent(extent.source),
-            });
-            at = extent.offset.saturating_add(extent.length());
-        }
-        if self.end == WalkEnd::Complete && self.claimed > at {
-            steps.push(PlanStep::Zeros(self.claimed - at));
-        }
-        Plan::new(steps)
+        plan_walk(
+            self.claimed,
+            self.end,
+            self.extents
+                .iter()
+                .map(|extent| (extent.offset, extent.length(), extent.plan_step())),
+        )
     }
+}
+
+/// A walk run that can include an encoded unit stored in several ranges.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum WalkRun {
+    /// A run with one source range.
+    Single(WalkExtent),
+    /// One encoded unit. Concatenate the source ranges in the listed order.
+    EncodedRanges {
+        offset: u64,
+        sources: Vec<Extent>,
+        encoding: Encoding,
+    },
+}
+
+impl WalkRun {
+    /// The file offset of the run.
+    pub fn offset(&self) -> u64 {
+        match self {
+            Self::Single(extent) => extent.offset,
+            Self::EncodedRanges { offset, .. } => *offset,
+        }
+    }
+
+    /// The file bytes covered by the run.
+    pub fn length(&self) -> u64 {
+        match self {
+            Self::Single(extent) => extent.length(),
+            Self::EncodedRanges { encoding, .. } => encoding.length,
+        }
+    }
+
+    /// The first file byte past the run, if representable.
+    pub fn end(&self) -> Option<u64> {
+        self.offset().checked_add(self.length())
+    }
+
+    /// The stored ranges in decoding order.
+    pub fn sources(&self) -> &[Extent] {
+        match self {
+            Self::Single(extent) => std::slice::from_ref(&extent.source),
+            Self::EncodedRanges { sources, .. } => sources,
+        }
+    }
+
+    /// The codec and decoded slice, when this is an encoded run.
+    pub fn encoding(&self) -> Option<&Encoding> {
+        match self {
+            Self::Single(extent) => extent.encoded.as_ref(),
+            Self::EncodedRanges { encoding, .. } => Some(encoding),
+        }
+    }
+
+    fn plan_step(&self) -> PlanStep {
+        match self {
+            Self::Single(extent) => extent.plan_step(),
+            Self::EncodedRanges {
+                sources, encoding, ..
+            } => PlanStep::EncodedRanges {
+                sources: sources.clone(),
+                encoding: encoding.clone(),
+            },
+        }
+    }
+}
+
+/// A file-ordered extent walk that can describe fragmented encoded units.
+/// File offsets, holes, claimed length and the walk's end follow the same
+/// rules as [ExtentWalk].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtentWalkWithRanges {
+    /// Runs in file order.
+    pub extents: Vec<WalkRun>,
+    /// Bytes the candidate claims.
+    pub claimed: u64,
+    /// Why the walk ended.
+    pub end: WalkEnd,
+}
+
+impl From<ExtentWalk> for ExtentWalkWithRanges {
+    fn from(walk: ExtentWalk) -> Self {
+        Self {
+            extents: walk.extents.into_iter().map(WalkRun::Single).collect(),
+            claimed: walk.claimed,
+            end: walk.end,
+        }
+    }
+}
+
+impl ExtentWalkWithRanges {
+    /// All source ranges in file order, with each encoded run in decoding order.
+    pub fn sources(&self) -> impl Iterator<Item = Extent> + '_ {
+        self.extents
+            .iter()
+            .flat_map(|run| run.sources().iter().copied())
+    }
+
+    /// Rebuild the file bytes described by the walk, including holes.
+    pub fn plan(&self) -> Plan {
+        plan_walk(
+            self.claimed,
+            self.end,
+            self.extents
+                .iter()
+                .map(|run| (run.offset(), run.length(), run.plan_step())),
+        )
+    }
+}
+
+impl WalkExtent {
+    fn plan_step(&self) -> PlanStep {
+        match (&self.encoded, self.uninitialized) {
+            (_, true) => PlanStep::Zeros(self.length()),
+            (Some(encoding), false) => PlanStep::Encoded {
+                source: self.source,
+                encoding: encoding.clone(),
+            },
+            (None, false) => PlanStep::Extent(self.source),
+        }
+    }
+}
+
+fn plan_walk(claimed: u64, end: WalkEnd, runs: impl Iterator<Item = (u64, u64, PlanStep)>) -> Plan {
+    let mut steps = Vec::new();
+    let mut at = 0u64;
+    for (offset, length, step) in runs {
+        if offset > at {
+            steps.push(PlanStep::Zeros(offset - at));
+        }
+        steps.push(step);
+        at = offset.saturating_add(length);
+    }
+    if end == WalkEnd::Complete && claimed > at {
+        steps.push(PlanStep::Zeros(claimed - at));
+    }
+    Plan::new(steps)
 }
 
 /// A claim that a candidate sits under another one, or under the root.
@@ -634,14 +760,15 @@ pub struct DamageReport {
 pub struct MaterializedRange {
     /// The bytes' position in the output.
     pub output: Extent,
-    /// The source bytes they came from; `None` for plan zeros and literals.
+    /// The source bytes, when one range backs the output. Fragmented encoded
+    /// runs name their stored ranges in the plan.
     pub source: Option<Extent>,
     /// False when the source bytes could not be read. The output holds zeros
     /// there to keep later offsets in place; this flag, not the bytes, is the
     /// evidence.
     pub readable: bool,
-    /// True when the bytes were decoded from `source` rather than copied, so
-    /// no output byte maps to one source byte.
+    /// True when a decoder produced the output. Decoded bytes have no
+    /// one-to-one mapping to source bytes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub encoded: bool,
 }
@@ -657,7 +784,7 @@ pub struct MaterializeReport {
 
 impl MaterializeReport {
     /// The source byte that produced an output byte, if one did. Decoded
-    /// bytes have none: their range names the encoded source bytes instead.
+    /// bytes have none. The plan names the ranges used by the decoder.
     pub fn source_of(&self, output: u64) -> Option<u64> {
         let range = self.ranges.iter().find(|range| {
             range.output.offset <= output && range.output.end().is_some_and(|end| output < end)
@@ -755,6 +882,81 @@ fn append_encoded(
     }
 }
 
+fn encoded_ranges_length(stored: &[Extent], size: u64) -> Result<u64, SalvageError> {
+    if stored.is_empty() {
+        return Err(SalvageError::Bounds);
+    }
+    stored.iter().try_fold(0u64, |total, range| {
+        if range.length == 0 || range.end().is_none_or(|end| end > size) {
+            return Err(SalvageError::Bounds);
+        }
+        total.checked_add(range.length).ok_or(SalvageError::Bounds)
+    })
+}
+
+fn check_decoded_range(encoding: &Encoding) -> Result<(), SalvageError> {
+    if encoding
+        .offset
+        .checked_add(encoding.length)
+        .is_none_or(|end| end > encoding.decoded)
+    {
+        return Err(SalvageError::Bounds);
+    }
+    Ok(())
+}
+
+struct EncodedRangeReader<'a> {
+    source: &'a dyn BlockRead,
+    stored: &'a [Extent],
+    length: u64,
+}
+
+impl BlockRead for EncodedRangeReader<'_> {
+    fn read_at(&self, offset: u64, mut output: &mut [u8]) -> crate::Result<()> {
+        let want = output.len();
+        if offset
+            .checked_add(want as u64)
+            .is_none_or(|end| end > self.length)
+        {
+            return Err(crate::Error::ShortRead {
+                offset,
+                want,
+                got: 0,
+            });
+        }
+        let mut within = offset;
+        for range in self.stored {
+            if output.is_empty() {
+                break;
+            }
+            if within >= range.length {
+                within -= range.length;
+                continue;
+            }
+            let completed = want - output.len();
+            let count = (range.length - within).min(output.len() as u64) as usize;
+            let (chunk, rest) = output.split_at_mut(count);
+            match self.source.read_at(range.offset + within, chunk) {
+                Err(crate::Error::ShortRead { got, .. }) => {
+                    return Err(crate::Error::ShortRead {
+                        offset,
+                        want,
+                        got: completed + got,
+                    });
+                }
+                result => result?,
+            }
+            output = rest;
+            within = 0;
+        }
+        Ok(())
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.length
+    }
+}
+
 /// The common salvage surface each driver implements over its primitives.
 ///
 /// Methods take the source as `&dyn BlockRead` per call, so an adapter value
@@ -797,6 +999,16 @@ pub trait SalvageAdapter {
         source: &dyn BlockRead,
         candidate: &Candidate<Self::Detail>,
     ) -> Result<ExtentWalk, SalvageError>;
+
+    /// Walks the candidate's storage, including encoded units that span
+    /// several source ranges. Defaults to promoting the single-range walk.
+    fn walk_extents_with_ranges(
+        &self,
+        source: &dyn BlockRead,
+        candidate: &Candidate<Self::Detail>,
+    ) -> Result<ExtentWalkWithRanges, SalvageError> {
+        self.walk_extents(source, candidate).map(Into::into)
+    }
 
     /// Rebuilds parent claims among `candidates`, keeping orphans and
     /// conflicting parents. Returns one node per candidate, in input order.
@@ -850,6 +1062,35 @@ pub trait SalvageAdapter {
     ) -> Result<usize, SalvageError> {
         let _ = (source, stored, encoding, offset, output);
         Err(SalvageError::Unsupported(Feature::EncodedExtents))
+    }
+
+    /// Decodes one unit whose stored ranges form a single byte stream in
+    /// list order. Physical offsets may go backwards. For several ranges,
+    /// the default passes the decoder a read-only view starting at byte zero
+    /// whose reads can cross range boundaries. A decoder that needs physical
+    /// offsets can override this method.
+    fn read_encoded_ranges(
+        &self,
+        source: &dyn BlockRead,
+        stored: &[Extent],
+        encoding: &Encoding,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, SalvageError> {
+        let length = encoded_ranges_length(stored, source.size_bytes())?;
+        check_decoded_range(encoding)?;
+        if offset > encoding.length {
+            return Err(SalvageError::Bounds);
+        }
+        if let [extent] = stored {
+            return self.read_encoded(source, *extent, encoding, offset, output);
+        }
+        let joined = EncodedRangeReader {
+            source,
+            stored,
+            length,
+        };
+        self.read_encoded(&joined, Extent::new(0, length), encoding, offset, output)
     }
 
     /// How this adapter numbers clusters on the source, for plan steps that
@@ -925,7 +1166,7 @@ pub trait SalvageAdapter {
     /// lengths and the source bytes more than one step reads, as findings.
     fn check_plan(&self, plan: &Plan, source_size: u64) -> Result<PlanCheck, SalvageError> {
         self.capabilities().require(Feature::Materialize)?;
-        Ok(resolve(self, source_size, plan)?.check())
+        Ok(resolve(self, source_size, plan)?.check(plan))
     }
 }
 

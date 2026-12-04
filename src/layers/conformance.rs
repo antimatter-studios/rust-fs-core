@@ -43,7 +43,7 @@ use super::file::{DirEntry, FileAPI, Metadata, NodeKind};
 use super::primitive::{PrimitiveAPI, StructureRole};
 use super::salvage::{
     Candidate, CandidateKind, CandidateState, Capabilities, Extent, Feature, Plan, PlanStep,
-    SalvageAdapter, SalvageError, WalkEnd,
+    SalvageAdapter, SalvageError, WalkEnd, WalkRun,
 };
 use super::volume::{HealthState, VolumeAPI};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -627,7 +627,7 @@ fn check_walks<A: SalvageAdapter>(
     let mut walked = 0usize;
     let mut decoded_extents = 0usize;
     for candidate in candidates.iter().take(limits.max_walks) {
-        let walk = salvage.walk_extents(candidate);
+        let walk = salvage.walk_extents_with_ranges(candidate);
         let deleted = candidate.state == CandidateState::Deleted;
         let refusal = match &walk {
             Err(SalvageError::Unsupported(feature)) => Some(*feature),
@@ -658,20 +658,25 @@ fn check_walks<A: SalvageAdapter>(
             continue;
         };
         walked += 1;
-        let mapped = walk.mapped();
+        let mapped = walk
+            .sources()
+            .fold(0u64, |total, source| total.saturating_add(source.length));
         let inside = walk
             .sources()
             .all(|e| e.end().is_some_and(|end| end <= size));
         let ordered = walk
             .extents
             .windows(2)
-            .all(|pair| pair[0].end().is_some_and(|end| end <= pair[1].offset));
+            .all(|pair| pair[0].end().is_some_and(|end| end <= pair[1].offset()));
         let within_claim = walk
             .extents
             .iter()
             .all(|e| e.end().is_some_and(|end| end <= walk.claimed));
-        for extent in walk.extents.iter().filter(|e| e.encoded.is_some()) {
-            let encoding = extent.encoded.as_ref().expect("filtered");
+        for (extent, encoding) in walk
+            .extents
+            .iter()
+            .filter_map(|run| run.encoding().map(|encoding| (run, encoding)))
+        {
             if !capabilities.supports(Feature::EncodedExtents) {
                 problems.push(format!(
                     "{:?}: an encoded extent, though encoded-extents is listed missing",
@@ -681,9 +686,14 @@ fn check_walks<A: SalvageAdapter>(
             }
             let want = encoding.length.min(64 * 1024) as usize;
             let mut decoded = vec![0u8; want];
-            let read = salvage.read_encoded(extent.source, encoding, 0, &mut decoded);
-            let at_end =
-                salvage.read_encoded(extent.source, encoding, encoding.length, &mut [0u8; 1]);
+            let decode = |offset, output: &mut [u8]| match extent {
+                WalkRun::Single(run) => salvage.read_encoded(run.source, encoding, offset, output),
+                WalkRun::EncodedRanges { sources, .. } => {
+                    salvage.read_encoded_ranges(sources, encoding, offset, output)
+                }
+            };
+            let read = decode(0, &mut decoded);
+            let at_end = decode(encoding.length, &mut [0u8; 1]);
             let shape = encoding
                 .offset
                 .checked_add(encoding.length)
@@ -699,7 +709,7 @@ fn check_walks<A: SalvageAdapter>(
                     "{:?}: {} extent {:?} decodes {} and {} at its end",
                     candidate.location,
                     encoding.codec,
-                    extent.source,
+                    extent.sources(),
                     describe_salvage(&read),
                     describe_salvage(&at_end)
                 ));
@@ -1512,7 +1522,7 @@ pub fn check_files_against_candidates<V: FileAPI + PrimitiveAPI>(
         let [candidate] = matching.as_slice() else {
             continue;
         };
-        let Ok(walked) = salvage.walk_extents(candidate) else {
+        let Ok(walked) = salvage.walk_extents_with_ranges(candidate) else {
             continue;
         };
         if walked.end != WalkEnd::Complete || walked.claimed != entry.size {

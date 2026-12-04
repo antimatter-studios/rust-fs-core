@@ -2,8 +2,8 @@
 //! how a plan resolves onto source bytes before anything is read.
 
 use super::{
-    append, append_encoded, Encoding, Extent, Feature, MaterializedRange, SalvageAdapter,
-    SalvageError,
+    append, append_encoded, check_decoded_range, encoded_ranges_length, Encoding, Extent, Feature,
+    MaterializedRange, SalvageAdapter, SalvageError,
 };
 use crate::BlockRead;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,11 @@ pub enum PlanStep {
     /// as `encoding` names it, through the adapter's
     /// [`SalvageAdapter::read_encoded`].
     Encoded { source: Extent, encoding: Encoding },
+    /// Decode one unit from the concatenation of its stored ranges, in order.
+    EncodedRanges {
+        sources: Vec<Extent>,
+        encoding: Encoding,
+    },
 }
 
 /// How a format numbers its allocation units on the source: cluster `first`
@@ -174,7 +179,9 @@ impl Plan {
                 PlanStep::Extent(extent) => extent.length,
                 PlanStep::Zeros(length) => *length,
                 PlanStep::Bytes(bytes) => bytes.len() as u64,
-                PlanStep::Encoded { encoding, .. } => encoding.length,
+                PlanStep::Encoded { encoding, .. } | PlanStep::EncodedRanges { encoding, .. } => {
+                    encoding.length
+                }
                 PlanStep::Clusters { .. } => return None,
             })
         })
@@ -207,6 +214,9 @@ impl Plan {
     ///    then the codec's byte length and its bytes).
     ///    Tag 5 is an addition: a plan without encoded steps encodes exactly
     ///    as before, so its digest is unchanged.
+    ///    Tag 6 names one encoded unit in several source ranges: range count,
+    ///    each range's offset and length in list order, then the encoding
+    ///    fields from tag 5.
     /// 3. The final length, then the valid length, each as `0` when absent
     ///    or `1` and the value.
     /// 4. The name, created, modified and accessed metadata, each as `0` when
@@ -233,6 +243,13 @@ impl Plan {
                     out.extend_from_slice(value.as_bytes());
                 }
             }
+        }
+        fn encode(out: &mut Vec<u8>, encoding: &Encoding) {
+            number(out, encoding.decoded);
+            number(out, encoding.offset);
+            number(out, encoding.length);
+            number(out, encoding.codec.len() as u64);
+            out.extend_from_slice(encoding.codec.as_bytes());
         }
         let mut out = Vec::new();
         out.extend_from_slice(PLAN_ENCODING);
@@ -262,11 +279,16 @@ impl Plan {
                     out.push(5);
                     number(&mut out, source.offset);
                     number(&mut out, source.length);
-                    number(&mut out, encoding.decoded);
-                    number(&mut out, encoding.offset);
-                    number(&mut out, encoding.length);
-                    number(&mut out, encoding.codec.len() as u64);
-                    out.extend_from_slice(encoding.codec.as_bytes());
+                    encode(&mut out, encoding);
+                }
+                PlanStep::EncodedRanges { sources, encoding } => {
+                    out.push(6);
+                    number(&mut out, sources.len() as u64);
+                    for source in sources {
+                        number(&mut out, source.offset);
+                        number(&mut out, source.length);
+                    }
+                    encode(&mut out, encoding);
                 }
             }
         }
@@ -322,13 +344,12 @@ impl Plan {
                     if source.end().is_none_or(|end| end > source_size) {
                         return Err(SalvageError::Bounds);
                     }
-                    (
-                        Origin::Encoded {
-                            stored: *source,
-                            step: index,
-                        },
-                        encoding.length,
-                    )
+                    (Origin::Encoded, encoding.length)
+                }
+                PlanStep::EncodedRanges { sources, encoding } => {
+                    encoded_ranges_length(sources, source_size)?;
+                    check_decoded_range(encoding)?;
+                    (Origin::Encoded, encoding.length)
                 }
                 PlanStep::Clusters { first, count } => {
                     let layout =
@@ -414,10 +435,9 @@ pub struct PlanCheck {
     /// Where the output's zeros begin: the declared valid length, or the
     /// output length.
     pub valid_length: u64,
-    /// Source bytes that two steps both read: one finding per pair of
-    /// steps, in source order. A plan may repeat bytes on
-    /// purpose, so these are findings, not refusals. Only bytes the plan reads
-    /// count, so a step past the valid length overlaps nothing.
+    /// One finding for each contiguous span a pair of steps both read, in
+    /// source order. A plan may intentionally repeat bytes. Only bytes the
+    /// plan reads count, so a step past the valid length overlaps nothing.
     pub overlaps: Vec<PlanOverlap>,
 }
 
@@ -445,23 +465,44 @@ pub(crate) struct Resolved {
 
 impl Resolved {
     /// The check's findings for this mapping.
-    pub(crate) fn check(&self) -> PlanCheck {
-        let mut reads: Vec<(u64, u64, usize)> = self
-            .pieces
-            .iter()
-            .filter_map(|piece| match piece.from {
-                Origin::Source(offset) => Some((offset, offset + piece.length, piece.step)),
-                // An encoded piece reads all its stored bytes to decode any of them.
-                Origin::Encoded { stored, step } => {
-                    Some((stored.offset, stored.offset + stored.length, step))
+    pub(crate) fn check(&self, plan: &Plan) -> PlanCheck {
+        let mut reads = Vec::new();
+        for piece in &self.pieces {
+            match piece.from {
+                Origin::Source(offset) => reads.push((offset, offset + piece.length, piece.step)),
+                Origin::Encoded => {
+                    // Decoding any part of the unit uses all its stored bytes.
+                    let sources = match &plan.steps[piece.step] {
+                        PlanStep::Encoded { source, .. } => std::slice::from_ref(source),
+                        PlanStep::EncodedRanges { sources, .. } => sources,
+                        _ => unreachable!("an encoded piece comes from an encoded step"),
+                    };
+                    reads.extend(
+                        sources.iter().map(|source| {
+                            (source.offset, source.offset + source.length, piece.step)
+                        }),
+                    );
                 }
-                _ => None,
-            })
-            .collect();
-        reads.sort_unstable();
+                _ => {}
+            }
+        }
+        // Merge each step's physical coverage before comparing it with
+        // other steps. A decoder may read the same source bytes twice.
+        reads.sort_unstable_by_key(|&(start, end, step)| (step, start, end));
+        let mut coverage: Vec<(u64, u64, usize)> = Vec::with_capacity(reads.len());
+        for (start, end, step) in reads {
+            if let Some((_, previous_end, previous_step)) = coverage.last_mut() {
+                if *previous_step == step && start <= *previous_end {
+                    *previous_end = (*previous_end).max(end);
+                    continue;
+                }
+            }
+            coverage.push((start, end, step));
+        }
+        coverage.sort_unstable();
         let mut open: Vec<(u64, usize)> = Vec::new();
         let mut overlaps = Vec::new();
-        for (start, end, step) in reads {
+        for (start, end, step) in coverage {
             open.retain(|(open_end, _)| *open_end > start);
             for &(open_end, open_step) in &open {
                 overlaps.push(PlanOverlap {
@@ -501,11 +542,8 @@ pub(crate) enum Origin {
     Literal {
         step: usize,
     },
-    /// Decoded from these stored bytes; the plan step names the codec.
-    Encoded {
-        stored: Extent,
-        step: usize,
-    },
+    /// Decoded from the stored bytes named in the piece's plan step.
+    Encoded,
 }
 
 /// An executed plan: positioned reads over its output.
@@ -626,18 +664,38 @@ impl<'a, A: SalvageAdapter + ?Sized> PlanReader<'a, A> {
                 Origin::Source(start) => {
                     self.read_source(start + within, bytes, position, &mut read.ranges);
                 }
-                Origin::Encoded { stored, step } => {
-                    let PlanStep::Encoded { encoding, .. } = &self.plan.steps[step] else {
-                        unreachable!("an encoded piece comes from an encoded step")
+                Origin::Encoded => {
+                    let (stored, result) = match &self.plan.steps[piece.step] {
+                        PlanStep::Encoded { source, encoding } => (
+                            Some(*source),
+                            self.adapter.read_encoded(
+                                self.source,
+                                *source,
+                                encoding,
+                                within,
+                                bytes,
+                            ),
+                        ),
+                        PlanStep::EncodedRanges { sources, encoding } => (
+                            match sources.as_slice() {
+                                [extent] => Some(*extent),
+                                _ => None,
+                            },
+                            self.adapter.read_encoded_ranges(
+                                self.source,
+                                sources,
+                                encoding,
+                                within,
+                                bytes,
+                            ),
+                        ),
+                        _ => unreachable!("an encoded piece comes from an encoded step"),
                     };
-                    let readable = self
-                        .adapter
-                        .read_encoded(self.source, stored, encoding, within, bytes)
-                        .is_ok_and(|read| read == bytes.len());
+                    let readable = result.is_ok_and(|read| read == bytes.len());
                     if !readable {
                         bytes.fill(0);
                     }
-                    append_encoded(&mut read.ranges, position, count, Some(stored), readable);
+                    append_encoded(&mut read.ranges, position, count, stored, readable);
                 }
             }
             position += count;

@@ -32,10 +32,10 @@ pub use file::{DirCursor, DirEntry, DirPage, FileAPI, Metadata, NodeKind, Timest
 pub use primitive::{PrimitiveAPI, Salvage, Structure, StructureRole};
 pub use salvage::{
     Candidate, CandidateKind, CandidateState, Capabilities, ClusterLayout, Damage, DamageKind,
-    DamageReport, Encoding, Extent, ExtentWalk, Feature, Integrity, MaterializeReport,
-    MaterializedRange, Parent, ParentClaim, Plan, PlanCheck, PlanFault, PlanMetadata, PlanOverlap,
-    PlanRead, PlanReader, PlanStep, SalvageAdapter, SalvageError, ScanReport, Severity, Sink, Tree,
-    TreeNode, WalkEnd, WalkExtent,
+    DamageReport, Encoding, Extent, ExtentWalk, ExtentWalkWithRanges, Feature, Integrity,
+    MaterializeReport, MaterializedRange, Parent, ParentClaim, Plan, PlanCheck, PlanFault,
+    PlanMetadata, PlanOverlap, PlanRead, PlanReader, PlanStep, SalvageAdapter, SalvageError,
+    ScanReport, Severity, Sink, Tree, TreeNode, WalkEnd, WalkExtent, WalkRun,
 };
 pub use volume::{
     check_bounds, ApiError, Geometry, HealthState, OpenVolume, Probe, Recognition, SuperblockCopy,

@@ -53,9 +53,9 @@
 
 use crate::layers::salvage::{
     Candidate, CandidateState, Capabilities, ClusterLayout, Damage, DamageKind, DamageReport,
-    Extent, ExtentWalk, Feature, Integrity, MaterializeReport, MaterializedRange, Parent, Plan,
-    PlanCheck, PlanFault, PlanRead, PlanReader, PlanStep, SalvageAdapter, SalvageError, ScanReport,
-    Severity, Sink, Tree, WalkEnd,
+    Extent, ExtentWalk, ExtentWalkWithRanges, Feature, Integrity, MaterializeReport,
+    MaterializedRange, Parent, Plan, PlanCheck, PlanFault, PlanRead, PlanReader, PlanStep,
+    SalvageAdapter, SalvageError, ScanReport, Severity, Sink, Tree, WalkEnd, WalkRun,
 };
 use crate::BlockRead;
 use serde::de::DeserializeOwned;
@@ -553,7 +553,7 @@ struct Observed<T> {
     candidates: Vec<Candidate<T>>,
     /// `None` when the report was refused or failed.
     findings: Option<Vec<Damage>>,
-    walks: Vec<(CandidateState, ExtentWalk)>,
+    walks: Vec<(CandidateState, ExtentWalkWithRanges)>,
 }
 
 struct Run<'d, D> {
@@ -626,6 +626,7 @@ impl<D: SourceDriver> Run<'_, D> {
         plain_data::<Candidate<Detail<D>>>();
         plain_data::<ScanReport>();
         plain_data::<ExtentWalk>();
+        plain_data::<ExtentWalkWithRanges>();
         plain_data::<Tree>();
         plain_data::<Damage>();
         plain_data::<DamageReport>();
@@ -1071,7 +1072,7 @@ impl<D: SourceDriver> Run<'_, D> {
         subject: &Subject<'_, D::Adapter>,
         candidates: &[Candidate<Detail<D>>],
         explained: bool,
-    ) -> Vec<(CandidateState, ExtentWalk)> {
+    ) -> Vec<(CandidateState, ExtentWalkWithRanges)> {
         let Subject {
             case,
             image,
@@ -1086,7 +1087,7 @@ impl<D: SourceDriver> Run<'_, D> {
         let rebuilt = self.driver.salvage(*image);
         let mut reads = 0;
         for candidate in candidates.iter().take(WALKS) {
-            let result = adapter.walk_extents(*image, candidate);
+            let result = adapter.walk_extents_with_ranges(*image, candidate);
             let deleted = candidate.state == CandidateState::Deleted;
             if !capabilities.supports(Feature::WalkExtents) {
                 self.refused(case, Feature::WalkExtents, &result);
@@ -1105,14 +1106,14 @@ impl<D: SourceDriver> Run<'_, D> {
             };
             let at = candidate.location.offset;
             self.walk_shape(subject, at, &walk);
-            let again = adapter.walk_extents(*image, candidate);
+            let again = adapter.walk_extents_with_ranges(*image, candidate);
             self.check(
                 Rule::Consistency,
                 case,
                 again.as_ref().ok() == Some(&walk),
                 || format!("a second walk of the candidate at byte {at} differs: {again:?}"),
             );
-            let fresh = rebuilt.walk_extents(*image, candidate);
+            let fresh = rebuilt.walk_extents_with_ranges(*image, candidate);
             self.check(Rule::Consistency, case, fresh.as_ref().ok() == Some(&walk), || {
                 format!("an adapter built again for the same source walks the candidate at byte {at} differently: {fresh:?}")
             });
@@ -1139,14 +1140,19 @@ impl<D: SourceDriver> Run<'_, D> {
             {
                 let mut deleted = live.clone();
                 deleted.state = CandidateState::Deleted;
-                let result = adapter.walk_extents(*image, &deleted);
+                let result = adapter.walk_extents_with_ranges(*image, &deleted);
                 self.refused(case, Feature::DeletedExtents, &result);
             }
         }
         walks
     }
 
-    fn walk_shape(&mut self, subject: &Subject<'_, D::Adapter>, at: u64, walk: &ExtentWalk) {
+    fn walk_shape(
+        &mut self,
+        subject: &Subject<'_, D::Adapter>,
+        at: u64,
+        walk: &ExtentWalkWithRanges,
+    ) {
         let case = subject.case;
         let size = subject.image.size();
         let off_source: Vec<_> = walk
@@ -1159,7 +1165,7 @@ impl<D: SourceDriver> Run<'_, D> {
         let unordered = walk
             .extents
             .windows(2)
-            .any(|pair| pair[0].end().is_none_or(|end| end > pair[1].offset));
+            .any(|pair| pair[0].end().is_none_or(|end| end > pair[1].offset()));
         self.check(Rule::Consistency, case, !unordered, || {
             format!(
                 "the walk of the candidate at byte {at} is not in file order or overlaps in the file: {:?}",
@@ -1169,11 +1175,14 @@ impl<D: SourceDriver> Run<'_, D> {
         // Encoded runs are never merged: two units decode apart, even when
         // they sit back to back on the source (rust-fs-core#463).
         let unmerged = walk.extents.windows(2).any(|pair| {
-            pair[0].encoded.is_none()
-                && pair[1].encoded.is_none()
-                && pair[0].end() == Some(pair[1].offset)
-                && pair[0].source.end() == Some(pair[1].source.offset)
-                && pair[0].uninitialized == pair[1].uninitialized
+            let [WalkRun::Single(first), WalkRun::Single(second)] = pair else {
+                return false;
+            };
+            first.encoded.is_none()
+                && second.encoded.is_none()
+                && first.end() == Some(second.offset)
+                && first.source.end() == Some(second.source.offset)
+                && first.uninitialized == second.uninitialized
         });
         self.check(Rule::Consistency, case, !unmerged, || {
             format!(
@@ -1382,7 +1391,7 @@ impl<D: SourceDriver> Run<'_, D> {
     fn materialize(
         &mut self,
         subject: &Subject<'_, D::Adapter>,
-        walks: &[(CandidateState, ExtentWalk)],
+        walks: &[(CandidateState, ExtentWalkWithRanges)],
     ) {
         let Subject {
             case,
@@ -1688,7 +1697,9 @@ impl<D: SourceDriver> Run<'_, D> {
                 }
                 // The set's own plans hold no encoded steps; a driver's
                 // decoding is checked where its walks name encoded extents.
-                PlanStep::Clusters { .. } | PlanStep::Encoded { .. } => {}
+                PlanStep::Clusters { .. }
+                | PlanStep::Encoded { .. }
+                | PlanStep::EncodedRanges { .. } => {}
             }
         }
         let mut sources = Vec::new();
@@ -2472,6 +2483,53 @@ mod tests {
                 .map_err(SalvageError::Device)?;
             Ok(count)
         }
+
+        fn read_encoded_ranges(
+            &self,
+            source: &dyn BlockRead,
+            stored: &[Extent],
+            encoding: &Encoding,
+            offset: u64,
+            output: &mut [u8],
+        ) -> Result<usize, SalvageError> {
+            let [extent] = stored else {
+                return Err(SalvageError::Bounds);
+            };
+            // Only the range decoder is implemented by this test adapter.
+            self.read_extent(
+                source,
+                Extent::new(extent.offset, encoding.length),
+                offset,
+                output,
+            )
+        }
+    }
+
+    #[test]
+    fn encoded_walk_conformance_probes_the_legacy_decoder_for_legacy_runs() {
+        use crate::layers::conformance::{check_walks, Limits, Report};
+        use crate::layers::Salvage;
+
+        let driver = Toy(Quirk::EncodedUnits);
+        let source = Bytes(driver.healthy());
+        let salvage = Salvage::new(driver.salvage(&source), &source);
+        let candidates = salvage.all_candidates().unwrap();
+        let mut report = Report::default();
+        check_walks(
+            &salvage,
+            &salvage.capabilities(),
+            &candidates,
+            source.size_bytes(),
+            &Limits::default(),
+            &mut report,
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "primitive.walks" && !check.passed),
+            "{report}"
+        );
     }
 
     #[test]
