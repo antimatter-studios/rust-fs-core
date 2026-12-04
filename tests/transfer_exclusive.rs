@@ -2,6 +2,8 @@
 #![cfg(feature = "cli")]
 
 use std::fs::{self, File};
+#[cfg(target_os = "linux")]
+use std::io::BufRead;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -45,12 +47,24 @@ struct Scratch {
 impl Scratch {
     fn new(tag: &str) -> Self {
         let host_state = HOST_STATE.lock().unwrap_or_else(|err| err.into_inner());
-        let dir = std::env::temp_dir().join(format!("transfer-lock-{}-{tag}", std::process::id()));
+        let dir = std::env::temp_dir();
+        // A path the kernel reports is compared with this one.
+        #[cfg(target_os = "linux")]
+        let dir = dir.canonicalize().unwrap();
+        let dir = dir.join(format!("transfer-lock-{}-{tag}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("image"), b"image bytes").unwrap();
         Self {
             root: dir,
             _host_state: host_state,
+        }
+    }
+    /// The folder a mounted case's namespace holds its images in.
+    #[cfg(target_os = "linux")]
+    fn of(host: &mounted_loop::Host) -> Self {
+        Self {
+            root: host.root.clone(),
+            _host_state: HOST_STATE.lock().unwrap_or_else(|err| err.into_inner()),
         }
     }
     fn image(&self) -> PathBuf {
@@ -59,7 +73,11 @@ impl Scratch {
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
+        let removed = fs::remove_dir_all(&self.root);
+        // A second panic would abort the run and lose the first one's message.
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
     }
 }
 
@@ -331,8 +349,14 @@ fn host_mounted_images_and_devices_refuse_import_with_input_unread() {
     if let Some(image) = std::env::var_os("TRANSFER_LOCK_CHILD_IMAGE") {
         import_stdin_into(Path::new(&image));
     }
-    let dir = Scratch::new("mounted-import");
-    let mut volume = mounted_loop::Volume::new(&dir.root, &dir.image(), true);
+    let Some(mut host) = mounted_loop::enter(
+        "host_mounted_images_and_devices_refuse_import_with_input_unread",
+        &[mounted_loop::Need::Volume { partitioned: true }],
+    ) else {
+        return;
+    };
+    let dir = Scratch::of(&host);
+    let mut volume = mounted_loop::Volume::new(&mut host);
     let alias = dir.root.join("image alias");
     fs::hard_link(dir.image(), &alias).unwrap();
     for readonly in [false, true] {
@@ -371,8 +395,14 @@ fn host_read_write_mounts_warn_on_export_stderr_and_read_only_mounts_do_not() {
         assert_eq!(bytes, b"abc");
         return;
     }
-    let dir = Scratch::new("mounted-export");
-    let mut volume = mounted_loop::Volume::new(&dir.root, &dir.image(), false);
+    let Some(mut host) = mounted_loop::enter(
+        "host_read_write_mounts_warn_on_export_stderr_and_read_only_mounts_do_not",
+        &[mounted_loop::Need::Volume { partitioned: false }],
+    ) else {
+        return;
+    };
+    let dir = Scratch::of(&host);
+    let mut volume = mounted_loop::Volume::new(&mut host);
     for readonly in [false, true] {
         volume.remount(readonly);
         for image in [&dir.image(), &volume.device] {
@@ -412,11 +442,17 @@ fn failed_host_mount_probes_refuse_import_with_input_unread() {
 #[cfg(target_os = "linux")]
 #[test]
 fn btrfs_members_refuse_import_and_unrelated_devices_stay_usable() {
-    let dir = Scratch::new("mounted-btrfs");
+    let Some(mut host) = mounted_loop::enter(
+        "btrfs_members_refuse_import_and_unrelated_devices_stay_usable",
+        &[mounted_loop::Need::Btrfs, mounted_loop::Need::Unrelated],
+    ) else {
+        return;
+    };
+    let dir = Scratch::of(&host);
     let images = [dir.root.join("member0"), dir.root.join("member1")];
-    let mut volume = mounted_loop::Btrfs::new(&dir.root, &images);
+    let mut volume = mounted_loop::Btrfs::new(&mut host);
     let unrelated_image = dir.root.join("unrelated");
-    let unrelated = mounted_loop::Loop::new(&unrelated_image);
+    let unrelated = mounted_loop::Loop::unrelated(&mut host);
     for readonly in [false, true] {
         volume.remount(readonly);
         for image in images.iter().chain(&volume.devices) {
@@ -455,13 +491,268 @@ fn btrfs_members_refuse_import_and_unrelated_devices_stay_usable() {
 }
 
 #[cfg(target_os = "linux")]
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+    fn prctl(option: i32, ...) -> i32;
+}
+
+#[cfg(target_os = "linux")]
+fn kill_this_process() -> ! {
+    // SAFETY: SIGKILL to this process; nothing runs after it.
+    unsafe { kill(std::process::id() as i32, 9) };
+    unreachable!()
+}
+
+/// The folder's name, the mount namespace and the loop devices and mounts of
+/// this process's namespace that are the folder's. Found by one that sees them.
+#[cfg(target_os = "linux")]
+fn report(root: &Path) -> String {
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let namespace = fs::read_link("/proc/self/ns/mnt").unwrap();
+    let namespace = namespace.display();
+    let loops = loops_over(name).join(",");
+    let mounts = mounts_in(name).join(",");
+    format!("\nready={name} {namespace} loops:{loops} mounts:{mounts}")
+}
+
+/// The image of each loop device that is over a file in the folder. The path
+/// is as the reader's namespace sees it, so only the folder's name is common.
+#[cfg(target_os = "linux")]
+fn loops_over(folder: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for block in fs::read_dir("/sys/block").unwrap() {
+        let file = block.unwrap().path().join("loop/backing_file");
+        if let Ok(file) = fs::read_to_string(file) {
+            if let Some((_, image)) = file.trim_end().split_once(&format!("/{folder}/")) {
+                found.push(image.to_string());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Each mount point of this namespace that is in the folder.
+#[cfg(target_os = "linux")]
+fn mounts_in(folder: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in fs::read_to_string("/proc/self/mountinfo").unwrap().lines() {
+        let mut point = line.split(' ').nth(4).unwrap().to_string();
+        for (escape, plain) in [
+            ("\\040", " "),
+            ("\\011", "\t"),
+            ("\\012", "\n"),
+            ("\\134", "\\"),
+        ] {
+            point = point.replace(escape, plain);
+        }
+        if let Some((_, inside)) = point.split_once(&format!("/{folder}/")) {
+            found.push(inside.to_string());
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A mount or folder of a run that is on the host, where there is never one.
+#[cfg(target_os = "linux")]
+fn outside_the_namespace(folder: &str) -> Vec<String> {
+    let mut found = mounts_in(folder);
+    for temp in [std::env::temp_dir(), PathBuf::from("/dev/shm")] {
+        if temp.join(folder).exists() {
+            found.push(format!("{folder} in {}", temp.display()));
+        }
+    }
+    found
+}
+
+/// What of a run the host still has: a loop device, a process in its namespace
+/// (which is all that keeps its mounts and its tmpfs), or a mount or folder
+/// outside the namespace, where there is never one.
+#[cfg(target_os = "linux")]
+fn leftovers(folder: &str, namespace: &str) -> Vec<String> {
+    let mut found = loops_over(folder);
+    found.extend(outside_the_namespace(folder));
+    let processes = Command::new("sudo")
+        .args(["-n", "sh", "-c", "readlink /proc/[0-9]*/ns/mnt || :"])
+        .output()
+        .unwrap();
+    assert!(processes.status.success(), "{processes:?}");
+    let processes = String::from_utf8(processes.stdout).unwrap();
+    assert!(processes.contains("mnt:["), "no namespace was listed");
+    if processes.lines().any(|line| line == namespace) {
+        found.push(format!("a process in {namespace}"));
+    }
+    found
+}
+
+/// The root phase calls this with two devices attached and one volume mounted.
+#[cfg(target_os = "linux")]
+fn during_setup(root: &Path) {
+    match std::env::var(mounted_loop::ENDING).as_deref() {
+        Ok("setup-killed") => {
+            println!("{}", report(root));
+            kill_this_process();
+        }
+        Ok("setup-run-killed") => {
+            println!("{}", report(root));
+            // Until the run is gone; setup then goes on without it.
+            let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_is_killed_aborts_or_panics_leaves_no_loop_device_mount_or_folder() {
+    const TEST: &str =
+        "a_run_that_is_killed_aborts_or_panics_leaves_no_loop_device_mount_or_folder";
+    if let Ok(ending) = std::env::var(mounted_loop::ENDING) {
+        let Some(mut host) = mounted_loop::enter(
+            TEST,
+            &[
+                mounted_loop::Need::Volume { partitioned: true },
+                mounted_loop::Need::Btrfs,
+                mounted_loop::Need::Unrelated,
+            ],
+        ) else {
+            return;
+        };
+        let dir = Scratch::of(&host);
+        let _volume = mounted_loop::Volume::new(&mut host);
+        let _btrfs = mounted_loop::Btrfs::new(&mut host);
+        let _unrelated = mounted_loop::Loop::unrelated(&mut host);
+        println!("{}", report(&dir.root));
+        match ending.as_str() {
+            "killed" => kill_this_process(),
+            "abort" => {
+                // No core dump, whatever the host does with them.
+                // SAFETY: PR_SET_DUMPABLE takes one integer.
+                unsafe { prctl(4, 0 as std::ffi::c_ulong) };
+                std::process::abort()
+            }
+            "panic" => panic!("the panic under test"),
+            _ => loop {
+                std::thread::park();
+            },
+        }
+    }
+    let _host_state = HOST_STATE.lock().unwrap_or_else(|err| err.into_inner());
+    let whole = "loops:image,member0,member1,unrelated mounts:btrfs-mount,mount";
+    let part = "loops:image,member0,member1 mounts:mount";
+    // `run-killed` is SIGKILL to the run; the others end the case inside it.
+    for (ending, resources, inside) in [
+        ("run-killed", whole, None),
+        ("setup-run-killed", part, None),
+        ("setup-killed", part, Some("signal 9")),
+        ("killed", whole, Some("signal 9")),
+        ("abort", whole, Some("signal 6")),
+        ("panic", whole, Some("code 101")),
+    ] {
+        let mut run = child(TEST, Path::new("unused"))
+            .env(mounted_loop::ENDING, ending)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut errors = run.stderr.take().unwrap();
+        let errors = std::thread::spawn(move || {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut errors, &mut text).unwrap();
+            text
+        });
+        let mut ready: Option<String> = None;
+        let mut ended = None;
+        // Whatever the run leaves holds the pipe open, so the wait has a limit.
+        let output = std::io::BufReader::new(run.stdout.take().unwrap());
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || output.lines().try_for_each(|line| send.send(line.unwrap())));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            use std::sync::mpsc::RecvTimeoutError;
+            let line = match lines
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = run.kill();
+                    panic!("{ending} did not end in two minutes: {ready:?}")
+                }
+            };
+            if let Some(report) = line.strip_prefix("ready=") {
+                // Killing the run can let setup finish and report again.
+                // Keep the snapshot that triggered the kill.
+                if ready.is_some() {
+                    continue;
+                }
+                ready = Some(report.to_string());
+                if inside.is_none() {
+                    let found = outside_the_namespace(report.split(' ').next().unwrap());
+                    assert!(found.is_empty(), "the host has {found:?}");
+                    run.kill().unwrap();
+                }
+            }
+            if let Some(how) = line.strip_prefix("ended=") {
+                ended = Some(how.to_string());
+            }
+        }
+        let status = run.wait().unwrap();
+        let errors = errors.join().unwrap();
+        let ready = ready.unwrap_or_else(|| panic!("{ending} did not start: {errors}"));
+        assert_eq!(ended.as_deref(), inside, "{ending}: {errors}");
+        match inside {
+            None => {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(status.signal(), Some(9), "{ending}: {errors}");
+            }
+            Some(_) => assert_eq!(status.code(), Some(101), "{ending}: {errors}"),
+        }
+        assert_eq!(
+            errors.contains("the panic under test"),
+            ending == "panic",
+            "{ending}: {errors}"
+        );
+        let (folder, rest) = ready.split_once(' ').unwrap();
+        let (namespace, made) = rest.split_once(' ').unwrap();
+        assert_eq!(made, resources, "{ending} did not make what it should");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut left = leftovers(folder, namespace);
+        while !left.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            left = leftovers(folder, namespace);
+        }
+        assert!(left.is_empty(), "{ending} left {left:#?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_exhausted_inotify_limit_is_named_as_the_reason_a_tool_failed() {
+    let stderr = "Failed to set up inotify watch: Too many open files\n";
+    let reason = mounted_loop::failure("udevadm", stderr);
+    assert!(reason.contains("udevadm"), "{reason}");
+    assert!(reason.contains(stderr.trim()), "{reason}");
+    assert!(reason.contains("fs.inotify.max_user_instances"), "{reason}");
+    let other = mounted_loop::failure("mount", "wrong fs type");
+    assert!(!other.contains("inotify"), "{other}");
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn zfs_pool_members_refuse_import_and_unrelated_devices_stay_usable() {
-    let dir = Scratch::new("mounted-zfs");
+    let Some(mut host) = mounted_loop::enter(
+        "zfs_pool_members_refuse_import_and_unrelated_devices_stay_usable",
+        &[mounted_loop::Need::Zfs, mounted_loop::Need::Unrelated],
+    ) else {
+        return;
+    };
+    let dir = Scratch::of(&host);
     let images = [dir.root.join("vdev0"), dir.root.join("vdev1")];
-    let mut pool = mounted_loop::Zfs::new(&dir.root, &images);
+    let mut pool = mounted_loop::Zfs::new(&mut host);
     let unrelated_image = dir.root.join("unrelated");
-    let unrelated = mounted_loop::Loop::new(&unrelated_image);
+    let unrelated = mounted_loop::Loop::unrelated(&mut host);
     for readonly in [false, true] {
         pool.set_readonly(readonly);
         for image in images.iter().chain(&pool.devices) {
@@ -554,12 +845,20 @@ fn a_refusing_zpool_does_not_refuse_a_transfer_when_no_pool_is_imported() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported() {
-    let dir = Scratch::new("zpool-refused-imported");
-    mounted_loop::zfs_module_with_no_pool();
+    if mounted_loop::outside() {
+        mounted_loop::zfs_module_with_no_pool();
+    }
+    let Some(mut host) = mounted_loop::enter(
+        "a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported",
+        &[mounted_loop::Need::Zfs, mounted_loop::Need::Unrelated],
+    ) else {
+        return;
+    };
+    let dir = Scratch::of(&host);
     let images = [dir.root.join("vdev0"), dir.root.join("vdev1")];
-    let mut pool = mounted_loop::Zfs::new(&dir.root, &images);
+    let mut pool = mounted_loop::Zfs::new(&mut host);
     let unrelated_image = dir.root.join("unrelated");
-    let unrelated = mounted_loop::Loop::new(&unrelated_image);
+    let unrelated = mounted_loop::Loop::unrelated(&mut host);
     let path = path_with_refusing_zpool(&dir.root);
     // Without the vdev list, nothing shows which images are outside the pool.
     for image in images

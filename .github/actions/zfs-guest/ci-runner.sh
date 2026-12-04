@@ -15,6 +15,7 @@ guest_tests=(
     transfer_alias_edges::distinct_device_nodes_compare_device_numbers_within_their_kind
     transfer_exclusive::a_refusing_zpool_does_not_refuse_a_transfer_when_no_pool_is_imported
     transfer_exclusive::a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported
+    transfer_exclusive::a_run_that_is_killed_aborts_or_panics_leaves_no_loop_device_mount_or_folder
     transfer_exclusive::btrfs_members_refuse_import_and_unrelated_devices_stay_usable
     transfer_exclusive::failed_host_mount_probes_refuse_import_with_input_unread
     transfer_exclusive::host_mounted_images_and_devices_refuse_import_with_input_unread

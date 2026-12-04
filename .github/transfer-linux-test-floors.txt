@@ -3,6 +3,7 @@
 # #375's two-device Btrfs oracle raises this to twelve.
 # #376's two-vdev ZFS pool oracle raises this to thirteen.
 # #427's two cases with a refusing zpool raise this to fifteen.
-transfer_exclusive 15
+# The unfinished-run case and the inotify-reason case raise this to seventeen.
+transfer_exclusive 17
 # #354 adds the two Linux named-stream import cases to the 21 Linux xattr cases.
 transfer_xattr 23
