@@ -8,9 +8,9 @@
 //! ([`SalvageAdapter`]), which every format answers in the same terms.
 
 use super::salvage::{
-    Candidate, Capabilities, Damage, DamageReport, Extent, ExtentWalk, Integrity,
-    MaterializeReport, Plan, PlanCheck, PlanReader, SalvageAdapter, SalvageError, ScanReport, Sink,
-    Tree,
+    Candidate, Capabilities, Damage, DamageReport, Extent, ExtentWalk, ExtentWalkWithRanges,
+    Integrity, MaterializeReport, Plan, PlanCheck, PlanReader, SalvageAdapter, SalvageError,
+    ScanReport, Sink, Tree,
 };
 use super::salvage::{Encoding, Feature};
 use super::volume::VolumeAPI;
@@ -176,6 +176,15 @@ impl<'a, A: SalvageAdapter> Salvage<'a, A> {
         self.adapter.walk_extents(self.source, candidate)
     }
 
+    /// Walks storage including encoded units split over several source ranges.
+    pub fn walk_extents_with_ranges(
+        &self,
+        candidate: &Candidate<A::Detail>,
+    ) -> Result<ExtentWalkWithRanges, SalvageError> {
+        self.adapter
+            .walk_extents_with_ranges(self.source, candidate)
+    }
+
     pub fn rebuild_tree(&self, candidates: &[Candidate<A::Detail>]) -> Result<Tree, SalvageError> {
         self.adapter.rebuild_tree(self.source, candidates)
     }
@@ -193,6 +202,18 @@ impl<'a, A: SalvageAdapter> Salvage<'a, A> {
     ) -> Result<usize, SalvageError> {
         self.adapter
             .read_encoded(self.source, stored, encoding, offset, output)
+    }
+
+    /// Decodes one unit from the concatenation of its stored ranges.
+    pub fn read_encoded_ranges(
+        &self,
+        stored: &[Extent],
+        encoding: &Encoding,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<usize, SalvageError> {
+        self.adapter
+            .read_encoded_ranges(self.source, stored, encoding, offset, output)
     }
 
     pub fn read_extent(

@@ -97,7 +97,8 @@ moved here and extended where ext4 and EROFS did not fit:
 | Report damage | `report_damage(source, sink)` | `Damage`s to the sink, then a `DamageReport` |
 | Read by extent | `read_extent(source, extent, offset, output)` | Source bytes as stored: `Ok(0)` at the extent's end, `Bounds` past it |
 | Decode an extent | `read_encoded(source, stored, encoding, offset, output)` | The run's file bytes from an encoded walk extent, `offset` into the run, `Ok(0)` at its end. Bytes that do not decode are an error, never guessed. Defaults to `Unsupported(EncodedExtents)`. |
-| Materialize from a plan | `materialize`, `plan_reader`, `check_plan` | Output bytes with the provenance of every byte. An encoded step's output range is flagged `encoded` and names its stored bytes; `source_of` gives no single source byte for it. |
+| Walk and decode fragmented units | `walk_extents_with_ranges`, `read_encoded_ranges` | `ExtentWalkWithRanges` accepts ordinary runs and `WalkRun::EncodedRanges`. Supply the physical ranges in decoding order. Each list describes one unit and becomes one `PlanStep::EncodedRanges`. The default decoder reads the ranges through a contiguous view, and the default walk adapts existing single-range walks. |
+| Materialize from a plan | `materialize`, `plan_reader`, `check_plan` | Output bytes with the provenance of every byte. An encoded step's output range is flagged `encoded`. Fragmented steps record their physical ranges in the plan. `source_of` gives no single source byte for decoded output. |
 
 An adapter holds format context, never a device, and decodes only from
 the source each call is given. It may cache what it decoded from a source
