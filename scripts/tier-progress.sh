@@ -242,11 +242,12 @@ report() {
         "$(pretty "$elapsed")" "$eta"
 }
 
-# The harness pins each ready run's mount namespace here. Enter it to read
-# that run's /repo, including guest-test's private copy. Pass this reader on
-# stdin so the other checkout needs only the tier's logs and metadata.
+# The harness pins each ready run's mount namespace in the guest's initial
+# mount namespace. Read through PID 1's root because vm.sh exec itself runs
+# in a private namespace that cannot see pins mounted after it was created.
+# Pass this reader on stdin so each run needs only its logs and metadata.
 report_guest() {
-    local state="${FS_CORE_GUEST_RUN_STATE:-/run/fs-linux-test-harness-runs}"
+    local state="${FS_CORE_GUEST_RUN_STATE:-/proc/1/root/run/fs-linux-test-harness-runs}"
     local ns run snapshot found=0
     if [ "${FLTH_GUEST:-}" != 1 ]; then
         echo "tier-progress: run progress --guest in the shared Linux guest (vm.sh exec)." >&2
