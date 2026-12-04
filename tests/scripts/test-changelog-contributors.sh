@@ -191,6 +191,19 @@ else
     fail "\"Discontinues #999\" was taken for a takeover"
 fi
 
+# Long commit messages: the commits are far past what one argument may hold.
+big='{sha: ("c" + (. | tostring)), author: {login: "owner"}, commit: {author: {email: "owner@example.com"}, message: ("work " * 160)}}'
+put "repos/o/r/pulls/29" '{"user": {"login": "owner"}, "body": "", "commits": 251, "base": {"sha": "b9"}, "head": {"sha": "c250"}}'
+put "repos/o/r/pulls/29/commits" "$(jq -n "[range(250) | $big]")"
+put "repos/o/r/compare/b9...c250" "$(jq -n "{total_commits: 251, commits: ([range(250) | $big] + [$late])}")"
+fresh
+c "feat: wordy (#29)"
+if out="$(contributors)"; then
+    case "$out" in *'@outsider7: #29'*) ok "a long pull request with long messages is read whole" ;; *) fail "the long pull request was misread: $out" ;; esac
+else
+    fail "a long pull request with long messages failed: $(tail -n 2 "$work/err")"
+fi
+
 # A pull request that reports more commits than its list gave is not read short.
 pr 27 owner "" owner owner@example.com "feat: changing"
 put "repos/o/r/pulls/27" '{"user": {"login": "owner"}, "body": "", "commits": 251, "base": {"sha": "b0"}, "head": {"sha": "c250"}}'

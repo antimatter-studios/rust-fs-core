@@ -101,12 +101,17 @@ pull_commits() {
     [ "$listed" -eq 250 ] || { warn "#$n: GitHub listed $listed of its $count commits, not the first 250"; return 1; }
     cmp="$(api "repos/$repo/compare/$(jq -r .base.sha <<<"$pr")...$(jq -r .head.sha <<<"$pr")?per_page=100" |
         jq -s '{total: (.[0].total_commits // 0), commits: [.[].commits[]]}')" || return 1
-    jq -e --argjson pr "$pr" --argjson listed "$commits" '
-        ($pr.commits | type == "number")
-        and (.commits | length) == $pr.commits and .total == $pr.commits
-        and .commits[-1].sha == $pr.head.sha
-        and ([.commits[:($listed | length)][].sha] == [$listed[].sha])
-    ' <<<"$cmp" >/dev/null || {
+    # Only the SHAs and numbers go to jq as arguments: the commits themselves,
+    # messages and all, are far past what one argument may hold.
+    local shas head verdict
+    shas="$(jq -c '[.[].sha]' <<<"$commits")" || return 1
+    head="$(jq -r '.head.sha' <<<"$pr")"
+    verdict="$(jq -r --argjson count "$count" --arg head "$head" --argjson listed "$shas" '
+        (.commits | length) == $count and .total == $count
+        and .commits[-1].sha == $head
+        and ([.commits[:($listed | length)][].sha] == $listed)
+    ' <<<"$cmp")" || return 1
+    [ "$verdict" = true ] || {
         warn "#$n: GitHub's comparison ($(jq '.commits | length' <<<"$cmp") commits) is not the pull request's $(jq '.commits' <<<"$pr") commits"
         return 1
     }
