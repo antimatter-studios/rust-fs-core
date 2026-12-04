@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# changelog-contributors.sh thanks the people outside the project whose work
+# is in a release, and changelog-gather.sh puts that thanks at the end of the
+# release's section. GitHub is a fake `gh` here that answers from files, so
+# the rule is tested without a network: an outside author is thanked, so is
+# an outside Co-authored-by, so is the author of a pull request another one
+# continues; members and bots are not; and with no one outside there is no
+# section at all.
+#
+#   bash tests/scripts/test-changelog-contributors.sh
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT="$REPO/scripts/changelog-contributors.sh"
+GATHER="$REPO/scripts/changelog-gather.sh"
+
+fails=0
+ok() { echo "ok    $*"; }
+fail() { echo "FAIL  $*" >&2; fails=$((fails + 1)); }
+
+command -v jq >/dev/null || { echo "FAIL  jq is needed" >&2; exit 1; }
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/changelog-contributors-test.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+R="$work/r"
+API="$work/api"
+mkdir -p "$work/bin" "$API"
+
+# The fake gh: `gh api [--paginate] PATH` prints $API/PATH.json, with / as _.
+cat >"$work/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = api ] || exit 2
+shift
+[ "$1" = --paginate ] && shift
+f="$FAKE_API/$(printf '%s' "$1" | tr / _).json"
+[ -f "$f" ] || { echo "fake gh: no $1" >&2; exit 1; }
+cat "$f"
+EOF
+chmod +x "$work/bin/gh"
+export PATH="$work/bin:$PATH" FAKE_API="$API"
+
+put() { printf '%s\n' "$2" >"$API/$(printf '%s' "$1" | tr / _).json"; }
+# pr N AUTHOR BODY COMMIT_LOGIN COMMIT_EMAIL COMMIT_MESSAGE
+pr() {
+    put "repos/o/r/pulls/$1" "$(jq -n --arg u "$2" --arg b "$3" '{user: {login: $u}, body: $b}')"
+    put "repos/o/r/pulls/$1/commits" "$(jq -n --arg l "$4" --arg e "$5" --arg m "$6" \
+        '[{author: (if $l == "" then null else {login: $l} end), commit: {author: {email: $e}, message: $m}}]')"
+}
+
+put "orgs/o/members" '[{"login": "owner"}, {"login": "member2"}]'
+pr 10 owner "" owner owner@example.com "feat: inside"
+pr 11 outsider1 "" outsider1 o1@example.com "feat: from outside"
+pr 12 owner "" owner owner@example.com "fix: helped"
+pr 13 owner "Continues #9 by @outsider3, rebased onto main." outsider3 o3@example.com "perf: carried over"
+pr 9 outsider3 "" outsider3 o3@example.com "perf: carried over"
+pr 14 'dependabot[bot]' "" 'dependabot[bot]' bot@example.com "chore: bump"
+pr 15 owner "" owner owner@example.com "fix: paired with a member"
+pr 16 owner "" owner owner@example.com "docs: with a tool"
+pr 17 owner "" owner owner@example.com $'feat: in a commit\n\nCo-authored-by: Five <o5@example.com>'
+pr 18 outsider5 "" outsider5 o5@example.com "feat: their own"
+
+g() { git -C "$R" -c user.name=t -c user.email=t@example.com "$@" >/dev/null 2>&1; }
+c() { g commit -q --allow-empty -m "$1"; }
+
+fresh() {
+    rm -rf "$R" && mkdir -p "$R/changelog.d"
+    printf '# Changelog\n\n## [0.1.0] — 2026-01-01\n\n### Added\n\n- **A start.**\n' >"$R/CHANGELOG.md"
+    printf '# changelog.d\n' >"$R/changelog.d/README.md"
+    g init -q -b main && g remote add origin https://github.com/o/r.git && g add -A && c "base (#1)" && g tag v0.1.0
+}
+
+contributors() { FS_CORE_CALLER="$R" bash "$SCRIPT" "$@" 2>"$work/err"; }
+
+# The whole rule in one release.
+fresh
+c "feat: inside (#10)"
+c "feat: from outside (#11)"
+c $'fix: helped (#12)\n\nCo-authored-by: Two <123+Outsider2@users.noreply.github.com>'
+c "perf: carried over (#13)"
+c "chore: bump (#14)"
+c $'fix: paired with a member (#15)\n\nCo-authored-by: M <7+Member2@users.noreply.github.com>'
+c $'docs: with a tool (#16)\n\nCo-authored-by: A Tool <noreply@example.com>'
+c "feat: in a commit (#17)"
+c "feat: their own (#18)"
+out="$(contributors)"
+want='### Thanks to outside contributors
+
+Thank you to the people outside the project for their work on these pull requests:
+
+- @outsider1: #11
+- @Outsider2: #12
+- @outsider3: #13 (continuing #9)
+- @outsider5: #17, #18'
+if [ "$out" = "$want" ]; then
+    ok "outside authors, co-authors and a takeover's original author are thanked, with their pull requests"
+else
+    fail "the thanks are wrong:"; diff <(printf '%s\n' "$want") <(printf '%s\n' "$out") >&2
+fi
+case "$out" in
+    *owner*|*member2*|*bot*|*noreply*) fail "a member, a bot or a tool was thanked" ;;
+    *) ok "members, bots and tools are not thanked" ;;
+esac
+[ ! -s "$work/err" ] && ok "nothing is warned about" || { fail "unexpected warnings:"; cat "$work/err" >&2; }
+
+# An address no login is known for is left out, and said so.
+fresh
+c $'fix: helped (#12)\n\nCo-authored-by: Someone <who@example.com>'
+out="$(contributors)"
+[ -z "$out" ] && ok "a co-author with no login is not credited" || fail "a co-author with no login was credited: $out"
+grep -q 'who@example.com' "$work/err" && ok "an unresolved co-author is reported" || fail "no warning for an unresolved co-author"
+
+# Only the range since the last release counts.
+fresh
+c "feat: from outside (#11)"
+g tag v0.2.0
+c "feat: inside (#10)"
+out="$(contributors)"
+[ -z "$out" ] && ok "pull requests before the last release are not thanked again" || fail "an older release's contributor was thanked: $out"
+out="$(contributors v0.1.0..HEAD)"
+case "$out" in *'@outsider1: #11'*) ok "a range given is used" ;; *) fail "the range given was not used: $out" ;; esac
+
+# No one outside: no section.
+fresh
+c "feat: inside (#10)"
+c "chore: bump (#14)"
+out="$(contributors)"
+[ -z "$out" ] && ok "a release made only inside the project has no thanks section" || fail "a section with no one in it: $out"
+
+# A failed API call fails the script.
+fresh
+c "feat: unknown (#99)"
+if contributors >/dev/null; then fail "a pull request GitHub cannot answer for passed"; else ok "a failed API call fails"; fi
+
+# changelog-gather.sh: the thanks close the section, and a failure changes nothing.
+fresh
+printf '### Added\n\n- **A thing.**\n' >"$R/changelog.d/feat-x.md"
+g add -A && c "feat: from outside (#11)"
+FS_CORE_CALLER="$R" bash "$GATHER" 0.2.0 2026-12-04 >/dev/null 2>&1
+want='# Changelog
+
+## [0.2.0] — 2026-12-04
+
+### Added
+
+- **A thing.**
+
+### Thanks to outside contributors
+
+Thank you to the people outside the project for their work on these pull requests:
+
+- @outsider1: #11
+
+## [0.1.0] — 2026-01-01'
+got="$(head -n 15 "$R/CHANGELOG.md")"
+if [ "$got" = "$want" ]; then
+    ok "changelog-gather.sh ends the release's section with the thanks"
+else
+    fail "changelog-gather.sh's section:"; diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2
+fi
+
+fresh
+printf '### Added\n\n- **A thing.**\n' >"$R/changelog.d/feat-x.md"
+g add -A && c "feat: unknown (#99)"
+before="$(cat "$R/CHANGELOG.md")"
+if FS_CORE_CALLER="$R" bash "$GATHER" 0.2.0 2026-12-04 >/dev/null 2>&1; then
+    fail "changelog-gather.sh went on without the thanks"
+elif [ "$(cat "$R/CHANGELOG.md")" = "$before" ] && [ -f "$R/changelog.d/feat-x.md" ]; then
+    ok "changelog-gather.sh refuses, changing nothing, when the contributors cannot be named"
+else
+    fail "changelog-gather.sh changed files before refusing"
+fi
+if CHANGELOG_CONTRIBUTORS=skip FS_CORE_CALLER="$R" bash "$GATHER" 0.2.0 2026-12-04 >/dev/null 2>&1 &&
+    ! grep -q 'Thanks to' "$R/CHANGELOG.md"; then
+    ok "CHANGELOG_CONTRIBUTORS=skip gathers without the thanks"
+else
+    fail "CHANGELOG_CONTRIBUTORS=skip did not gather without the thanks"
+fi
+
+if [ "$fails" -gt 0 ]; then
+    echo "$fails failure(s)" >&2
+    exit 1
+fi
+echo "all passed"
