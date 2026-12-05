@@ -41,7 +41,14 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
       - name: verify packaged output-budget script
         shell: bash
         run: |
@@ -65,11 +72,14 @@ jobs:
       # tests/ci_profile.rs holds. The debug tier runs libtest with --quiet,
       # a dot per test instead of a line: listing every test it printed 1187
       # lines / 71,046 bytes (run 45857521244, test / ubuntu-latest), too
-      # close to the 1200-line budget (#518).
+      # close to the 1200-line budget of that time (#518). The debug budget is
+      # 700 / 35,000 (#520): passing quiet jobs printed at most 353 lines /
+      # 13,971 bytes with a warm cache (ci.yml run 46199581974, macos-latest);
+      # a cold run is estimated at no more than about 490 / 25,000.
       - name: test (debug, quiet and budgeted)
         shell: bash .github/actions/zfs-guest/shell.sh {0}
         run: |
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
       # A RELEASE-PROFILE RUN, DECIDED IN #111. The profile published is
@@ -91,6 +101,19 @@ jobs:
       - name: Destroy the ZFS guest
         if: always() && env.FLTH_VM_PROFILE == 'zfs'
         run: bash .github/actions/zfs-guest/destroy.sh
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug release
       - name: keep the full test transcripts
         if: always()
         uses: actions/upload-artifact@v4

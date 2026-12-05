@@ -515,7 +515,7 @@ or bump it and every consumer's `core.sh` in the same pass.
 
 | tier | measured | budget | floor |
 |---|---|---|---|
-| debug | 1187 lines / 71,046 bytes before `--quiet` (CI run 45857521244) | 1200 / 80,000 | 488 |
+| debug | 353 lines / 13,971 bytes, warm cache (CI run 46199581974, macos-latest) | 700 / 35,000 | 488 |
 | release | 377 lines / 15,291 bytes (CI run 44789488568, v0.5.1) | 1000 / 60,000 | 488 |
 | coverage | 411 lines / 17,462 bytes (CI run 45857521244) | 1200 / 70,000 | 488 |
 
@@ -526,10 +526,12 @@ the common per-target transfer floors and the host OS's
 (`.github/transfer-*-floors.txt`).
 
 Every tier runs libtest with `--quiet`, which prints a dot per test instead of a
-line, so a log does not gain a line for each added test. The debug row was
-measured while that tier still listed every test. That log without its 843
-per-test lines, with libtest's progress rows added, comes to 403 lines: a
-calculation, not a run.
+line, so a log does not gain a line for each added test. The debug row is the
+largest of the passing quiet jobs measured for #520: windows-latest printed 352
+lines / 13,932 bytes in the same run, and ubuntu-latest 352 / 13,855 (run
+46199473293). All had a warm cargo cache. A cold run is estimated, not measured,
+at no more than about 490 lines / 25,000 bytes. The owner approved 700 / 35,000
+on 2026-11-28.
 
 A passing run up to 10% over its budget warns. Exit **65** is one that printed
 more than that.

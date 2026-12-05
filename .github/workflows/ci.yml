@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue's run: main plus the queued pull requests, the run that
   # decides whether they land. The queue reads ci-ok only from a workflow
   # that triggers here.
@@ -35,6 +36,7 @@ jobs:
   # everything. The test matrix and coverage run only when the answer is
   # true, and ci-ok accepts their skip when, and only when, it is false.
   changes-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -44,6 +46,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: changes (does this need the full pipeline?)
     needs: changes-gate
     runs-on: ${{ needs.changes-gate.outputs.runner }}
@@ -118,8 +121,14 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy, rustfmt
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
           # A queue run's save is readable by no other run.
           save-if: ${{ github.event_name != 'merge_group' }}
       - name: verify the packaged family scripts
@@ -155,7 +164,8 @@ jobs:
         shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
@@ -168,6 +178,19 @@ jobs:
       - name: Destroy the ZFS guest
         if: always() && env.FLTH_VM_PROFILE == 'zfs'
         run: bash .github/actions/zfs-guest/destroy.sh
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
         uses: actions/upload-artifact@v4
@@ -214,8 +237,14 @@ jobs:
         with:
           toolchain: 1.95.0
           components: clippy, rustfmt
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
           # A queue run's save is readable by no other run.
           save-if: ${{ github.event_name != 'merge_group' }}
       - name: verify the packaged family scripts
@@ -258,12 +287,26 @@ jobs:
         shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
         uses: actions/upload-artifact@v4
@@ -285,21 +328,36 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-  test-windows:
-    name: test / windows-latest
+  test-windows-gate:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
-    # The Ryzen Windows image enumerates a volume that rejects the disk-extents
-    # IOCTL. Use the hosted image so the mounted-image checks can run.
-    runs-on: windows-latest
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick windows-x64
+
+  test-windows:
+    name: test / windows-latest
+    needs: [changes, test-windows-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.test-windows-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
           components: clippy, rustfmt
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
           # A queue run's save is readable by no other run.
           save-if: ${{ github.event_name != 'merge_group' }}
       - name: verify the packaged family scripts
@@ -342,12 +400,26 @@ jobs:
         shell: bash
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
-          bash scripts/tier.sh "test (debug)" debug 1200 80000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
         uses: actions/upload-artifact@v4
@@ -370,6 +442,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
 
   fmt-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -379,6 +452,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   fmt:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: fmt
     needs: fmt-gate
     runs-on: ${{ needs.fmt-gate.outputs.runner }}
@@ -396,7 +470,7 @@ jobs:
         run: python3 -c 'import yaml' 2>/dev/null || bash scripts/ci-ensure-packages.sh python3-yaml
       - run: cargo fmt --check
       - name: the one required check stands for every job
-        run: bash scripts/core.sh ci-gate
+        run: bash scripts/check-ready-ci-gate.sh
       - name: the agent guide carries the shared block
         # AGENTS.md embeds agent-core, byte-identical with every sibling. This
         # runs the script directly rather than through `chore lint`, because
@@ -442,8 +516,14 @@ jobs:
         with:
           toolchain: 1.95.0
           components: llvm-tools-preview
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
           # A queue run's save is readable by no other run.
           save-if: ${{ github.event_name != 'merge_group' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
@@ -470,6 +550,19 @@ jobs:
       - name: Destroy the ZFS guest
         if: always() && env.FLTH_VM_PROFILE == 'zfs'
         run: bash .github/actions/zfs-guest/destroy.sh
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh coverage
       - name: keep the coverage transcript and report
         if: always()
         uses: actions/upload-artifact@v4
@@ -482,6 +575,7 @@ jobs:
           retention-days: 14
 
   msrv-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -491,6 +585,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   msrv:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Keep the package's declared rust-version honest. This checks the full
     # production feature surface (including `cli`) at the oldest supported
     # compiler, independently of the pinned development toolchain above.
@@ -509,8 +604,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.89.0
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
           # A queue run's save is readable by no other run.
           save-if: ${{ github.event_name != 'merge_group' }}
       # `+1.89.0`, not the default: rust-toolchain.toml pins the development
@@ -519,6 +620,7 @@ jobs:
       - run: cargo +1.89.0 check --locked --all-features
 
   semver-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -528,6 +630,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   semver:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # `chore check:semver`, spelled out because CI here does not install
     # chore: this tree's public API against the newest version on crates.io,
     # refusing a break the version in Cargo.toml does not declare. Why, and
@@ -551,8 +654,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
           # A queue run's save is readable by no other run.
           save-if: ${{ github.event_name != 'merge_group' }}
       - uses: taiki-e/install-action@v2
@@ -564,8 +673,8 @@ jobs:
 
 
   ci-ok-gate:
-    if: always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -589,8 +698,8 @@ jobs:
     # That is also why tests/ci_acknowledges_the_privilege_gap.rs does not
     # ask it for AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP -- it never runs the
     # suite, so it has no privilege gap to acknowledge.
-    if: always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded
