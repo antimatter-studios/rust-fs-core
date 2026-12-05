@@ -1,6 +1,8 @@
 mod lifecycle {
     use super::attach;
-    use crate::support::hdiutil_attachment::{detach_while_owned, hdiutil_info, listing_evidence, Teardown};
+    use crate::support::hdiutil_attachment::{
+        confirmed_absence, detach_while_owned, hdiutil_info, listing_evidence, Teardown,
+    };
     use std::cell::RefCell;
     use std::fs::{self, File};
     use std::io;
@@ -14,12 +16,7 @@ mod lifecycle {
     const FAILING_PROBE_ROOT: &str = "FS_CORE_ATTACH_FAILING_PROBE_ROOT";
 
     fn own_info(image: &Path) -> Option<String> {
-        let output = Command::new("/usr/bin/hdiutil")
-            .arg("info")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "hdiutil info failed");
-        let info = String::from_utf8(output.stdout).unwrap();
+        let info = hdiutil_info().unwrap();
         info.split("================================================")
             .find(|record| {
                 record.lines().any(|line| {
@@ -31,14 +28,36 @@ mod lifecycle {
             .map(str::to_owned)
     }
 
-    fn snapshot(label: &str, image: &Path) -> bool {
+    fn snapshot(label: &str, image: &Path) {
         let info = own_info(image);
         println!(
             "hdiutil info [{label}] {}: {}",
             image.display(),
             info.as_deref().unwrap_or("not attached")
         );
-        info.is_some()
+    }
+
+    fn snapshot_attachment(
+        label: &str,
+        image: &Path,
+        device: &str,
+        mut info: impl FnMut() -> io::Result<String>,
+        mut node_present: impl FnMut() -> io::Result<bool>,
+    ) -> bool {
+        let attached = confirmed_absence(image, device, &mut info, &mut node_present)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "hdiutil info [{label}] {} ({device}): {error}",
+                    image.display()
+                )
+            })
+            .is_none();
+        let state = if attached { "attached" } else { "not attached" };
+        println!(
+            "hdiutil info [{label}] {} ({device}): {state}",
+            image.display()
+        );
+        attached
     }
 
     fn signal(child: &Child, number: &str) {
@@ -98,6 +117,12 @@ mod lifecycle {
     }
 
     impl Probe {
+        fn snapshot(&self, label: &str) -> bool {
+            snapshot_attachment(label, &self.image, &self.device, hdiutil_info, || {
+                Path::new(&self.device).try_exists()
+            })
+        }
+
         fn start(root: &Path, label: &str, mode: &str) -> Self {
             Self::start_observing(root, label, mode, |image| own_info(image).is_some())
         }
@@ -317,6 +342,22 @@ mod lifecycle {
         text
     }
 
+    #[test]
+    fn a_lifecycle_snapshot_rechecks_an_unlisted_live_node() {
+        let mut listings = [listing(&[]), listing(&[(OWN_IMAGE, OWN_NODE)])].into_iter();
+        assert!(
+            snapshot_attachment(
+                "before TERM",
+                Path::new(OWN_IMAGE),
+                OWN_NODE,
+                || Ok(listings.next().expect("unexpected listing read")),
+                || Ok(true),
+            ),
+            "a missed listing hid the attached image"
+        );
+        assert!(listings.next().is_none());
+    }
+
     /// Tears down `OWN_IMAGE` on `OWN_NODE` against a fake `hdiutil`. `info`
     /// answers from the number of detaches run so far; each detach gets the next
     /// of `answers` (true succeeds, false is refused as busy), and any detach
@@ -324,6 +365,14 @@ mod lifecycle {
     /// calls made, in order.
     fn teardown_against(
         info: impl Fn(usize) -> io::Result<String>,
+        answers: &[bool],
+    ) -> (io::Result<Teardown>, Vec<&'static str>) {
+        teardown_with_node(info, || Ok(false), answers)
+    }
+
+    fn teardown_with_node(
+        mut info: impl FnMut(usize) -> io::Result<String>,
+        node_present: impl FnMut() -> io::Result<bool>,
         answers: &[bool],
     ) -> (io::Result<Teardown>, Vec<&'static str>) {
         let calls = RefCell::new(Vec::new());
@@ -342,6 +391,7 @@ mod lifecycle {
                 calls.borrow_mut().push("info");
                 info(run)
             },
+            node_present,
             |force| {
                 let succeeds = answers.get(detaches()) == Some(&true);
                 calls
@@ -362,9 +412,80 @@ mod lifecycle {
     }
 
     #[test]
+    fn a_live_node_gets_another_listing_before_the_first_detach() {
+        let mut listings = [
+            listing(&[]),
+            listing(&[(OWN_IMAGE, OWN_NODE)]),
+            listing(&[]),
+        ]
+        .into_iter();
+        let mut node_states = [true, false].into_iter();
+        let (outcome, calls) = teardown_with_node(
+            |_| Ok(listings.next().expect("unexpected listing read")),
+            || Ok(node_states.next().expect("unexpected node check")),
+            &[true],
+        );
+        assert_eq!(calls, ["info", "info", "detach", "info"]);
+        assert!(matches!(outcome, Ok(Teardown::Detached)));
+    }
+
+    #[test]
+    fn an_unlisted_live_node_cannot_be_declared_detached() {
+        let (outcome, calls) = teardown_with_node(|_| Ok(listing(&[])), || Ok(true), &[]);
+        assert!(
+            outcome.is_err(),
+            "cleanup would discard the ownership record"
+        );
+        assert!(calls.len() > 1, "the listing was never rechecked");
+        assert!(calls.iter().all(|call| *call == "info"));
+    }
+
+    #[test]
+    fn a_busy_detach_rechecks_an_unlisted_live_node_before_retrying() {
+        let mut listings = [
+            listing(&[(OWN_IMAGE, OWN_NODE)]),
+            listing(&[]),
+            listing(&[(OWN_IMAGE, OWN_NODE)]),
+            listing(&[]),
+        ]
+        .into_iter();
+        let mut node_states = [true, false].into_iter();
+        let (outcome, calls) = teardown_with_node(
+            |_| Ok(listings.next().expect("unexpected listing read")),
+            || Ok(node_states.next().expect("unexpected node check")),
+            &[false, true],
+        );
+        assert_eq!(
+            calls,
+            ["info", "detach", "info", "info", "detach -force", "info"]
+        );
+        assert!(matches!(outcome, Ok(Teardown::Detached)));
+    }
+
+    #[test]
+    fn a_successful_detach_still_needs_evidence_the_live_node_was_released() {
+        let (outcome, calls) = teardown_with_node(
+            |detaches| {
+                Ok(if detaches == 0 {
+                    listing(&[(OWN_IMAGE, OWN_NODE)])
+                } else {
+                    listing(&[])
+                })
+            },
+            || Ok(true),
+            &[true],
+        );
+        assert!(
+            outcome.is_err(),
+            "cleanup would discard the ownership record"
+        );
+        assert_eq!(calls.iter().filter(|call| **call != "info").count(), 1);
+    }
+
+    #[test]
     fn a_refused_detach_stops_when_the_image_leaves_the_listing() {
         // After the refusal, another image holds the recorded node.
-        let (outcome, calls) = teardown_against(
+        let (outcome, calls) = teardown_with_node(
             |detaches| {
                 let image = if detaches == 0 {
                     OWN_IMAGE
@@ -373,6 +494,7 @@ mod lifecycle {
                 };
                 Ok(listing(&[(image, OWN_NODE)]))
             },
+            || Ok(true),
             &[],
         );
         assert_eq!(calls, ["info", "detach", "info"]);
@@ -490,7 +612,7 @@ mod lifecycle {
         assert_eq!(asked, vec![victim.image.clone(); 3]);
         signal(&victim.child, "-TERM");
         assert!(!wait(&mut victim.child).success());
-        assert!(!snapshot("after TERM", &victim.image));
+        assert!(!victim.snapshot("after TERM"));
     }
 
     /// An image that is never listed ends the wait, and the answer says so.
@@ -515,11 +637,11 @@ mod lifecycle {
     fn term_detaches_only_the_childs_own_image() {
         let root = root("term");
         let mut victim = Probe::start(&root, "term", "wait");
-        assert!(snapshot("before TERM", &victim.image));
+        assert!(victim.snapshot("before TERM"));
         signal(&victim.child, "-TERM");
         assert!(!wait(&mut victim.child).success());
         assert!(
-            !snapshot("after TERM", &victim.image),
+            !victim.snapshot("after TERM"),
             "TERM left its own image attached"
         );
         let log = fs::read_to_string(&victim.log).unwrap();
@@ -540,7 +662,7 @@ mod lifecycle {
     fn term_reports_the_listing_that_did_not_name_its_image() {
         let root = root("unlisted");
         let mut victim = Probe::start(&root, "unlisted", "wait");
-        assert!(snapshot("before own detach", &victim.image));
+        assert!(victim.snapshot("before own detach"));
         let detach = Command::new("/usr/bin/hdiutil")
             .args(["detach", "-force", &victim.device])
             .output()
@@ -574,7 +696,7 @@ mod lifecycle {
         assert_eq!(wait(&mut victim.child).code(), Some(101));
         println!("{}", fs::read_to_string(&victim.log).unwrap());
         assert!(
-            !snapshot("after panic", &victim.image),
+            !victim.snapshot("after panic"),
             "panic left its own image attached"
         );
     }
@@ -587,26 +709,26 @@ mod lifecycle {
         let mut unknown = Probe::start(&root, "unregistered", "unregistered");
         signal(&unknown.child, "-KILL");
         assert!(!wait(&mut unknown.child).success());
-        assert!(snapshot("before SIGKILL", &victim.image));
+        assert!(victim.snapshot("before SIGKILL"));
         signal(&victim.child, "-KILL");
         assert!(!wait(&mut victim.child).success());
-        assert!(snapshot("after SIGKILL, before recovery", &victim.image));
+        assert!(victim.snapshot("after SIGKILL, before recovery"));
         let mut recovery = Probe::start(&root, "recover", "recover");
         assert!(wait(&mut recovery.child).success());
         assert!(
-            !snapshot("after next run", &victim.image),
+            !victim.snapshot("after next run"),
             "next run left its dead child's image attached"
         );
         assert!(
-            snapshot("live sibling after recovery", &live.image),
+            live.snapshot("live sibling after recovery"),
             "recovery detached a live child's image"
         );
         assert!(
-            snapshot("unregistered own fixture after recovery", &unknown.image),
+            unknown.snapshot("unregistered own fixture after recovery"),
             "recovery detached an unregistered image"
         );
         signal(&live.child, "-TERM");
         assert!(!wait(&mut live.child).success());
-        assert!(!snapshot("live sibling after TERM", &live.image));
+        assert!(!live.snapshot("live sibling after TERM"));
     }
 }
