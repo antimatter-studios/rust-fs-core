@@ -12,7 +12,7 @@ with open(sys.argv[1], encoding="utf-8") as workflow:
 
 command = "bash scripts/ci-ensure-packages.sh build-essential"
 errors = []
-for name in ("test-linux", "fmt", "coverage", "msrv", "semver"):
+for name in ("fmt", "coverage", "msrv", "semver"):
     steps = jobs[name]["steps"]
     setup = [step for step in steps if "build-essential" in step.get("run", "")]
     if len(setup) != 1 or setup[0].get("run") != command:
@@ -22,5 +22,5 @@ for name in ("test-linux", "fmt", "coverage", "msrv", "semver"):
 
 if errors:
     sys.exit("FAIL  " + "\nFAIL  ".join(errors))
-print("PASS  all five Linux jobs use the package guard on hosted and self-hosted runners")
+print("PASS  all four Linux jobs use the package guard on hosted and self-hosted runners")
 PY

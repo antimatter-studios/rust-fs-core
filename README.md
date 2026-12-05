@@ -192,6 +192,13 @@ tests/
 
 ## The CI gate, and the chore installer
 
+The Linux CI suite runs once in the `coverage` job. It uses the ZFS guest
+for privileged tests, checks the executed-test and transfer floors, and
+requires 90% line coverage. The `coverage-evidence` artifact contains the
+budgeted transcript, tier outcomes, and HTML report. The same job also
+runs both Clippy feature sets and builds the documentation with warnings
+denied.
+
 **`scripts/nosync-run.sh`** runs a cargo command whose test programs, and what they
 start, force nothing to the disk (Linux only). It is only for tests that start
 command-line tools and prove nothing about a save; the script says what a repository

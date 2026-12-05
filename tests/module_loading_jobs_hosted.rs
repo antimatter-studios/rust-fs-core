@@ -179,11 +179,11 @@ fn judged(text: &str) -> Vec<(String, bool, String)> {
 fn every_module_loading_job_runs_where_modules_can_be_loaded() {
     let (checked, offending) = judged_in(&workflows_dir());
     // Fewer would mean the detection stopped finding the jobs, and the test
-    // would pass having checked nothing: ci.yml's Linux test and coverage
-    // jobs, and release.yml's test job, all use the ZFS guest.
+    // would pass having checked nothing: ci.yml's coverage job and
+    // release.yml's test job both use the ZFS guest.
     assert!(
-        checked >= 3,
-        "expected at least 3 module-loading Linux jobs, found {checked}"
+        checked >= 2,
+        "expected at least 2 module-loading Linux jobs, found {checked}"
     );
     assert!(
         offending.is_empty(),
@@ -210,7 +210,7 @@ fn zfs_tiers_use_the_guest_and_workflows_never_load_host_zfs() {
                 "{file}: {name} must load ZFS inside the guest"
             );
             let expected = match (file.as_str(), name) {
-                ("ci.yml", "test-linux" | "coverage") => 1,
+                ("ci.yml", "coverage") => 1,
                 ("release.yml", "test") => 2,
                 _ => 0,
             };
