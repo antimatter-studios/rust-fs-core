@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tier.sh [--refuse-skips] [--refuse-ignored] LABEL LOG-NAME MAX-LINES MAX-BYTES -- COMMAND [ARG...]
 # tier.sh [--refuse-skips] [--refuse-ignored] TIER -- COMMAND [ARG...]
-# tier.sh progress [LOG-NAME]
+# tier.sh progress [LOG-NAME | --guest]
 #
 # The family's tier runner: one quiet, budgeted test tier around
 # output-budget.sh, writing tmp/logs/LOG-NAME.log in the repository it is run

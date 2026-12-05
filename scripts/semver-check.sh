@@ -42,6 +42,11 @@
 # as before: a first release has nothing to be compatible with only when it
 # says so.
 #
+# A REPOSITORY VERSIONED BY TAGS (docs/release-by-tag.md) sets
+# SEMVER_CHECK_PR_TITLE to the pull request's title, with the tags fetched:
+# release-version.sh then says what bump the title releases, and that is
+# checked instead of Cargo.toml's version.
+#
 # cargo-semver-checks is MIT/Apache-2.0. CARGO_SEMVER_CHECKS_VERSION pins the
 # version CI installs; a different local one is reported, not refused.
 # SEMVER_CHECK_DRY_RUN=1 prints the command instead of running it.
@@ -54,6 +59,7 @@ if [ "${1:-}" = "--version" ]; then
 fi
 [ $# -eq 0 ] || { echo "usage: semver-check.sh" >&2; exit 2; }
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${FS_CORE_CALLER:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ROOT"
 
@@ -74,6 +80,12 @@ former="$(awk '
 ' Cargo.toml)"
 
 command=(cargo semver-checks check-release --package "$crate")
+# Where the tags are the version, Cargo.toml holds a placeholder, and the bump
+# is the one the pull request's title will release.
+if [ -n "${SEMVER_CHECK_PR_TITLE:-}" ]; then
+    release_type="$(FS_CORE_CALLER="$ROOT" bash "$HERE/release-version.sh" release-type "$SEMVER_CHECK_PR_TITLE")"
+    command+=(--release-type "$release_type")
+fi
 if [ "${SEMVER_CHECK_DRY_RUN:-0}" = 1 ]; then
     echo "semver-check: would run in $ROOT: ${command[*]}"
     [ -z "$former" ] || echo "semver-check: while $crate is unpublished, against $former's newest release"
@@ -137,6 +149,7 @@ if [ "$have" != "$PINNED" ]; then
 fi
 
 echo "semver-check: $crate $version against ${baseline_from:-the newest crates.io release}"
-# --release-type is NOT passed: the bump is read from Cargo.toml, so the
-# version a release would publish is the version being checked.
+# Without SEMVER_CHECK_PR_TITLE, --release-type is NOT passed: the bump is
+# read from Cargo.toml, so the version a release would publish is the version
+# being checked.
 exec "${command[@]}"

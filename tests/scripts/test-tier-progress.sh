@@ -317,6 +317,61 @@ FAIL_BUILD=1 FS_CORE_TIER_PRECOUNT=1 PATH="$SANDBOX:$PATH" bash "$TIER" broken b
 same "$?" 101 'a failed compile keeps its exit status'
 same "$(cat "$LOGS/broken.log")" "   Compiling a v1.0.0"$'\n''error: build failed' 'a failed compile leaves the diagnostic in the log'
 
+# --- one snapshot of the shared guest's registered runs ------------------------------
+
+guest_state="$SANDBOX/guest-state"
+mkdir -p "$guest_state/ns" "$SANDBOX/bin"
+for run in alpha-123 beta-456 empty-789 gone-abc reader-worktree; do
+    mkdir -p "$SANDBOX/$run/tmp/logs"
+    touch "$guest_state/ns/$run" "$guest_state/ready.$run"
+done
+rm "$guest_state/ready.gone-abc"
+cp "$LOGS/testing.meta" "$LOGS/testing.log" "$SANDBOX/alpha-123/tmp/logs/"
+cp "$LOGS/building.meta" "$SANDBOX/beta-456/tmp/logs/testing.meta"
+cp "$LOGS/building.log" "$SANDBOX/beta-456/tmp/logs/testing.log"
+cp "$FS_CORE_CALLER/Cargo.lock" "$SANDBOX/beta-456/"
+
+# Stand in for entering the harness's mount namespace: /repo resolves to
+# that run's tree. The reader itself runs for real, with the same PIDs visible.
+cat > "$SANDBOX/bin/nsenter" <<'WORK'
+#!/usr/bin/env bash
+case "$1" in --mount=*) run="${1##*/}" ;; *) exit 98 ;; esac
+shift
+[ "$1" = -- ] && [ "$2" = env ] && [ "$3" = FS_CORE_CALLER=/repo ] || exit 98
+shift 3
+[ -d "$SANDBOX/$run" ] || exit 1
+FS_CORE_CALLER="$SANDBOX/$run" exec "$@"
+WORK
+chmod +x "$SANDBOX/bin/nsenter"
+
+out="$(FLTH_GUEST=1 FS_CORE_GUEST_RUN_STATE="$guest_state" PATH="$SANDBOX/bin:$PATH" \
+    bash "$TIER" progress --guest 2>&1)"
+same "$?" 0 'the shared guest can be queried from outside the tier'
+local_testing="$(progress testing)"
+contains "$out" "alpha-123  ${local_testing%%  elapsed *}" 'the first run has the same line as the checkout reader'
+local_building="$(progress building)"
+local_building="${local_building#building}"
+contains "$out" "beta-456  testing${local_building%%  elapsed *}" 'the second run has its own phase and Cargo.lock'
+contains "$out" 'empty-789  tier-progress: no tier' 'a registered run without a tier has a line'
+lacks "$out" 'gone-abc' 'an unready namespace is excluded'
+lacks "$out" 'reader-worktree' 'the query worktree is excluded'
+same "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 3 'each ready run is reached once'
+
+# A run can finish between listing its pin and entering it.
+rm -r "$SANDBOX/beta-456"
+out="$(FLTH_GUEST=1 FS_CORE_GUEST_RUN_STATE="$guest_state" PATH="$SANDBOX/bin:$PATH" \
+    bash "$TIER" progress --guest 2>&1)"
+contains "$out" 'alpha-123  testing' 'one unavailable run does not hide the rest'
+contains "$out" 'beta-456  progress unavailable' 'the unavailable run still has a line'
+
+out="$(FLTH_GUEST=1 FS_CORE_GUEST_RUN_STATE="$SANDBOX/no-runs" bash "$TIER" progress --guest 2>&1)"
+same "$?" 0 'a guest without ready runs is not an error'
+contains "$out" 'no ready suite runs' 'the empty snapshot says so'
+
+out="$(FLTH_GUEST=0 FS_CORE_GUEST_RUN_STATE="$guest_state" bash "$TIER" progress --guest 2>&1)"
+same "$?" 2 'shared guest progress is refused on the host'
+contains "$out" 'in the shared Linux guest' 'the refusal says where to run the query'
+
 if [ "$fails" -gt 0 ]; then
     echo "test-tier-progress: $fails check(s) failed" >&2
     exit 1

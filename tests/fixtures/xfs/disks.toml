@@ -1,0 +1,22 @@
+[disk.clean]
+script = "make-clean.sh"
+tools = [["mkfs.xfs", "-V"], ["truncate", "--version"]]
+
+[disk.bad-primary]
+from = "clean"
+script = "zero-superblock.sh"
+args = ["0"]
+tools = [["dd", "--version"]]
+
+[disk.bad-secondary]
+from = "clean"
+script = "zero-superblock.sh"
+# The proof fixes four equal 100 MiB allocation groups.
+args = ["104857600"]
+tools = [["dd", "--version"]]
+
+[disk.bad-third]
+from = "clean"
+script = "zero-superblock.sh"
+args = ["209715200"]
+tools = [["dd", "--version"]]
