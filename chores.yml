@@ -294,7 +294,7 @@ tasks:
         bash scripts/prove.sh
         --not-covered "test / macos-latest"
         --not-covered "test / windows-latest"
-        lint check:ci-gate test:scripts check:build check:package test:debug
+        lint check:ci-gate check:release-gate test:scripts check:build check:package test:debug
         check:doc coverage check:msrv check:semver
 
   check:build:
@@ -324,7 +324,7 @@ tasks:
     cmds:
       # link-dead-code: without it llvm-cov warns of mismatched data and
       # leaves those functions out of the report (#443).
-      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --features cli,layers --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
+      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --all-targets --features cli,layers,test-support --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
       - 'bash scripts/core.sh test-floor coverage 488'
       - 'bash scripts/transfer-floors.sh coverage'
       - 'bash scripts/tier-outcomes.sh coverage'
@@ -370,6 +370,13 @@ tasks:
     # partly by checking its own CI config.
     cmds:
       - bash scripts/check-ready-ci-gate.sh
+
+  check:release-gate:
+    desc: release.yml attests the crate it publishes (and, in a driver, calls release-cli at the pinned core tag)
+    # Every repository in the family runs the same script, from its core
+    # sibling: `bash ../rust-fs-core/scripts/release-gate.sh`.
+    cmds:
+      - bash scripts/core.sh release-gate
 
   check:semver:
     desc: Refuse a public-API break the version in Cargo.toml does not declare
