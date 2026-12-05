@@ -179,13 +179,13 @@ refuses() {
     esac
 }
 mutate() {
-    python3 - "$1" "$2" "$3" "$4" <<'PY'
+    python3 - "$1" "$2" "$3" "$4" "${5:-1}" <<'PY'
 import sys
-source, target, old, new = sys.argv[1:]
+source, target, old, new, count = sys.argv[1:]
 text = open(source, encoding="utf-8").read()
 if old not in text:
     sys.exit(f"the mutation found no {old!r} in {source}")
-open(target, "w", encoding="utf-8").write(text.replace(old, new, 1))
+open(target, "w", encoding="utf-8").write(text.replace(old, new, int(count)))
 PY
 }
 
@@ -194,7 +194,7 @@ PY
     printf '\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo run --example extra\n'
 } > "$TMP/new-job.yml"
 refuses "a new Linux job" "job extra: no task of prove runs: cargo run --example extra" "$TMP/new-job.yml" "$CHORES"
-mutate "$CI" "$TMP/new-package.yml" 'ci-ensure-packages.sh build-essential' 'ci-ensure-packages.sh unexpected'
+mutate "$CI" "$TMP/new-package.yml" 'ci-ensure-packages.sh build-essential' 'ci-ensure-packages.sh unexpected' -1
 refuses "an unrecognized setup command" "no task of prove runs: bash scripts/ci-ensure-packages.sh unexpected" "$TMP/new-package.yml" "$CHORES"
 mutate "$CI" "$TMP/new-runner.yml" 'bash .github/actions/zfs-guest/ci-runner.sh' 'bash scripts/other-runner.sh'
 refuses "an unrecognized test runner" "without the CI step's environment" "$TMP/new-runner.yml" "$CHORES"
