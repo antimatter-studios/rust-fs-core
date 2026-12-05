@@ -8,8 +8,9 @@ pub(crate) mod toyfs;
 
 use fs_core::layers::conformance::{self, Expected, Limits, Report};
 use fs_core::layers::{
-    check_bounds, ApiError, Damage, DamageKind, Extent, FileAPI, HealthState, NodeKind, OpenVolume,
-    Plan, PlanMetadata, PlanStep, PrimitiveAPI, Recognition, Severity, VolumeAPI, VolumeHealth,
+    check_bounds, AlternateCopy, AlternateCopySource, ApiError, Damage, DamageKind, Extent,
+    FileAPI, HealthState, NodeKind, OpenVolume, Plan, PlanMetadata, PlanStep, PrimitiveAPI,
+    Recognition, Severity, VolumeAPI, VolumeHealth,
 };
 use toyfs::{big_contents, healthy, Bug, Memory, ToyVolume, BLOCK, MAGIC};
 
@@ -114,7 +115,27 @@ fn a_damaged_volume_opens_for_salvage_and_keeps_the_lower_layers() {
     assert_eq!(copies[0].integrity, fs_core::layers::Integrity::Failed);
     assert_eq!(copies[1].integrity, fs_core::layers::Integrity::Verified);
     assert!(!volume.support().unwrap().files);
-    conformance::check_damaged(&volume, &Limits::default()).assert_passed();
+    let structures = volume.structures().unwrap();
+    assert_eq!(
+        volume.alternate_copies(&structures[0]).unwrap(),
+        vec![AlternateCopy {
+            location: Extent::new(BLOCK, BLOCK),
+            source: AlternateCopySource::Mirror,
+            sequence: None,
+            recorded_at: None,
+        }]
+    );
+    assert!(volume.alternate_copies(&structures[2]).unwrap().is_empty());
+    let report = conformance::check_damaged(&volume, &Limits::default());
+    report.assert_passed();
+    assert_eq!(
+        report
+            .checks
+            .iter()
+            .filter(|check| check.name == "primitive.alternate-copy-reads")
+            .count(),
+        1
+    );
     // A healthy image's clean claim does not hold here, and the check says so.
     let clean = conformance::check_volume(&volume, true);
     assert_failed(&clean, "volume.health-clean");
@@ -152,6 +173,8 @@ fn each_defect_fails_its_check() {
         (Bug::DuplicateEntry, "file.directories-list"),
         (Bug::EncodedUndecoded, "primitive.walks"),
         (Bug::LossyBytes, "file.directories-list"),
+        (Bug::DevicesStopShort, "primitive.devices-cover-source"),
+        (Bug::ShortMirrorRead, "primitive.alternate-copy-reads"),
     ];
     for (bug, check) in cases {
         let volume = open().with_bug(bug);

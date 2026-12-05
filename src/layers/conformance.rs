@@ -369,6 +369,7 @@ pub fn check_primitive<V: PrimitiveAPI>(volume: &V, limits: &Limits) -> Report {
         Err(error) => report.record("primitive.capabilities", false, error.to_string()),
     }
 
+    check_devices(volume, size, &mut report);
     check_hypotheses(volume, &mut report);
     check_structures(volume, &salvage, &capabilities, &mut report);
     let candidates = check_scan(&salvage, &capabilities, size, &mut report);
@@ -387,6 +388,22 @@ pub fn check_primitive<V: PrimitiveAPI>(volume: &V, limits: &Limits) -> Report {
     check_read_extent(&salvage, &capabilities, size, &mut report);
     check_materialize(volume, &salvage, &capabilities, size, &mut report);
     report
+}
+
+/// The device spans follow each other from offset 0 to the end of the
+/// source, so every extent on the source is on a device.
+fn check_devices<V: PrimitiveAPI>(volume: &V, size: u64, report: &mut Report) {
+    let map = volume.devices();
+    let end = map.devices.iter().try_fold(0u64, |at, device| {
+        (device.span.offset == at)
+            .then(|| device.span.end())
+            .flatten()
+    });
+    report.record(
+        "primitive.devices-cover-source",
+        !map.devices.is_empty() && end == Some(size),
+        format!("source {size}; devices {:?}", map.devices),
+    );
 }
 
 /// Every hypothesis the driver offers builds an adapter.
@@ -478,6 +495,69 @@ fn check_structures<V: PrimitiveAPI>(
         disagreements.is_empty(),
         format!("{disagreements:?}"),
     );
+    for structure in &structures {
+        match volume.alternate_copies(structure) {
+            Ok(copies) => {
+                for copy in copies {
+                    let result = check_copy_bytes(salvage, copy.location);
+                    report.record(
+                        "primitive.alternate-copy-reads",
+                        result.is_ok(),
+                        format!(
+                            "{}: {:?} at {:?}: {}",
+                            structure.name,
+                            copy.source,
+                            copy.location,
+                            result
+                                .as_ref()
+                                .err()
+                                .map_or("matches source", String::as_str)
+                        ),
+                    );
+                }
+            }
+            Err(error) => report.record(
+                "primitive.alternate-copies",
+                false,
+                format!("{}: {error}", structure.name),
+            ),
+        }
+    }
+}
+
+fn check_copy_bytes<A: SalvageAdapter>(
+    salvage: &super::primitive::Salvage<'_, A>,
+    location: Extent,
+) -> Result<(), String> {
+    let source = salvage.source();
+    if location.length == 0 || location.end().is_none_or(|end| end > source.size_bytes()) {
+        return Err("empty or out-of-bounds copy".to_owned());
+    }
+    let chunk_size = location.length.min(64 * 1024) as usize;
+    let mut expected = vec![0; chunk_size];
+    let mut actual = vec![0; chunk_size];
+    let mut offset = 0;
+    while offset < location.length {
+        let length = (location.length - offset).min(chunk_size as u64) as usize;
+        let expected = &mut expected[..length];
+        let actual = &mut actual[..length];
+        source
+            .read_at(location.offset + offset, expected)
+            .map_err(|error| format!("source read at +{offset}: {error}"))?;
+        let read = salvage
+            .read_extent(location, offset, actual)
+            .map_err(|error| format!("extent read at +{offset}: {error}"))?;
+        if read != length {
+            return Err(format!(
+                "extent read at +{offset}: {read} of {length} bytes"
+            ));
+        }
+        if actual != expected {
+            return Err(format!("extent bytes differ from source at +{offset}"));
+        }
+        offset += length as u64;
+    }
+    Ok(())
 }
 
 /// Whether a verb's result agrees with the capability flags: a missing
