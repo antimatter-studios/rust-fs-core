@@ -172,7 +172,7 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash .github/actions/zfs-guest/ci-runner.sh
           FS_CORE_SPLIT_MAIN: "1"
           CARGO_BUILD_JOBS: "2"
-          RUST_TEST_THREADS: "1"
+          RUST_TEST_THREADS: "4"
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
       - name: Destroy the ZFS guest
@@ -544,7 +544,7 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash .github/actions/zfs-guest/ci-runner.sh
           FS_CORE_SPLIT_MAIN: "1"
           CARGO_BUILD_JOBS: "2"
-          RUST_TEST_THREADS: "1"
+          RUST_TEST_THREADS: "4"
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           RUSTFLAGS: "-C link-dead-code"
       - name: Destroy the ZFS guest
