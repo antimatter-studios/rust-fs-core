@@ -1,8 +1,8 @@
 name: Install chore
 description: >-
-  Install the pinned `chore` binary from its release tarball, checksum-verified,
-  and put it on PATH. One copy of the asset-naming convention for the whole
-  constellation.
+  Install the newest published `chore` binary from its release tarball,
+  checksum-verified against that release's own checksums, and put it on PATH.
+  One copy of the asset-naming convention for the whole constellation.
 
 # WHY THIS EXISTS (antimatter-studios/chore#52, rust-fs-core#156).
 #
@@ -25,12 +25,20 @@ description: >-
 # so a consumer reaches it without vendoring anything:
 #
 #   - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@main
-#     with:
-#       version: "0.11.0"
+#
+# THERE IS NO VERSION INPUT, AND THAT IS THE POINT. A version input was a
+# number each consumer wrote down and then forgot: the default and the
+# documented snippet both said 0.11.0 while the releases were at 0.24.0, and
+# nothing in a consumer's diff showed the installer had fallen a year behind.
+# The action names the asset, and the release that publishes it is the newest
+# one; a consumer that needs an old `chore` pins `chore` where its own
+# chores.yml already says which versions the tests ran against. Installing
+# the newest release is safe because the tarball is checked against that
+# release's `checksums.txt`, not because a number here was chosen.
 #
 # PIN THE `@ref`. `@main` is this action changing under a repository with
 # no diff to review; a tag or a commit sha is what makes the version of the
-# installer as deliberate as the version it installs.
+# installer as deliberate as what it installs.
 #
 # WINDOWS. chore publishes linux and darwin builds only, and `uname -s`
 # under Git Bash reports `MINGW64_NT-*`, so there is nothing to install.
@@ -46,13 +54,6 @@ description: >-
 # see `chore help ci-gate`.
 
 inputs:
-  version:
-    description: >-
-      The chore release to install, without the leading `v`. Pinned, because
-      an unpinned installer makes a workflow's behaviour depend on whatever
-      shipped that morning -- the opposite of what pinning the siblings is for.
-    required: false
-    default: "0.11.0"
   destination:
     description: Directory to install into. Added to PATH.
     required: false
@@ -72,8 +73,8 @@ runs:
     - id: install
       shell: bash
       env:
-        CHORE_VERSION: ${{ inputs.version }}
         CHORE_DESTINATION: ${{ inputs.destination }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
 
@@ -101,21 +102,62 @@ runs:
                 ;;
         esac
 
-        tarball="chore-${CHORE_VERSION}-${os}-${arch}.tar.gz"
-        base="https://github.com/antimatter-studios/chore/releases/download/v${CHORE_VERSION}"
+        repo="https://github.com/antimatter-studios/chore"
+
+        # GitHub's release download answers an occasional HTTP 500, and a
+        # proxy in front of it answers 502, so every fetch retries on any
+        # error. The checksum check below still guards what was fetched.
+        fetch() {
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$@"
+        }
+
+        # WHICH RELEASE. `releases/latest` redirects to the newest tag, and
+        # the redirect's target is what names it, so nothing here holds a
+        # version that can disagree with the release the files come from.
+        # The redirect is retried like any download; when a proxy drops it
+        # instead, the REST API names the same release as a document.
+        tag="$(fetch -o /dev/null -w '%{url_effective}' "$repo/releases/latest" || true)"
+        case "$tag" in
+            */releases/tag/v*) tag="${tag##*/}" ;;
+            *)
+                api="${GITHUB_API_URL:-https://api.github.com}/repos/antimatter-studios/chore/releases/latest"
+                set -- -H 'Accept: application/vnd.github+json'
+                [ -n "${GH_TOKEN:-}" ] && set -- "$@" -H "Authorization: Bearer $GH_TOKEN"
+                json="$(fetch "$@" "$api" || true)"
+                tag="$(printf '%s' "$json" |
+                    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+                ;;
+        esac
+        case "$tag" in
+            v[0-9]*) ;;
+            *)
+                echo "::error::the newest chore release cannot be named: the" \
+                     "\`releases/latest\` redirect answered \`${tag:-nothing}\` and the" \
+                     "REST API named no tag. Chore has released nothing, or both" \
+                     "endpoints are down -- there is no version input to fall back on." >&2
+                exit 1
+                ;;
+        esac
+        version="${tag#v}"
+
+        # Both files come from the tag the redirect named, not from
+        # `latest/download` a second time: a release published between the
+        # two fetches would make the tarball and its checksum describe
+        # different releases, and the check would fail for no fault of ours.
+        base="$repo/releases/download/$tag"
+        tarball="chore-${version}-${os}-${arch}.tar.gz"
         work="${RUNNER_TEMP:-$(mktemp -d)}/install-chore"
         mkdir -p "$work"
 
-        # A 404 here is a version that was never released or an asset name
-        # that does not exist. `curl -f` turns it into a non-zero exit
-        # instead of a 9-byte "Not Found" that `tar` then fails to read,
-        # which is the failure that reads as a corrupt archive.
-        curl -fsSL --retry 3 --retry-delay 2 -o "$work/$tarball" "$base/$tarball" || {
-            echo "::error::cannot download $tarball from $base -- is v${CHORE_VERSION}" \
-                 "released, and does it publish ${os}-${arch}?" >&2
+        # `curl -f` turns a 404 into a non-zero exit instead of a 9-byte
+        # "Not Found" that `tar` then fails to read, which is the failure
+        # that reads as a corrupt archive.
+        fetch -o "$work/$tarball" "$base/$tarball" || {
+            echo "::error::cannot download $tarball from $base -- does $tag" \
+                 "publish ${os}-${arch}?" >&2
             exit 1
         }
-        curl -fsSL --retry 3 --retry-delay 2 -o "$work/checksums.txt" "$base/checksums.txt"
+        fetch -o "$work/checksums.txt" "$base/checksums.txt"
 
         # macOS has no sha256sum; `shasum -a 256` reads the same format.
         # Verified rather than trusted: the tarball is fetched over the
@@ -127,7 +169,7 @@ runs:
         fi
         line="$(grep " ${tarball}\$" "$work/checksums.txt" || true)"
         [ -n "$line" ] || {
-            echo "::error::$tarball is not listed in checksums.txt for v${CHORE_VERSION}" >&2
+            echo "::error::$tarball is not listed in checksums.txt for $tag" >&2
             exit 1
         }
         (cd "$work" && printf '%s\n' "$line" | check)
