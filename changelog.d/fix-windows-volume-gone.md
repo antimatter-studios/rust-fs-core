@@ -1,3 +1,0 @@
-### Fixed
-
-- **A Windows volume that disappears while the mounts are checked no longer fails a transfer.** Listing the volumes and asking each one is not atomic, and a virtual disk detached in between made the question fail with "A device which does not exist was specified" (os error 433), stopping the transfer. A volume that says it is gone (433, or 1167 "device not connected") is looked for again in a fresh listing: if it is no longer named it holds no image and is left out; if it is still named it is asked again, up to three times, and then the error stands. Every other error still stops the check.

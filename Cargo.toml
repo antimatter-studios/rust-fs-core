@@ -1,6 +1,6 @@
 [package]
 name = "rust-fs-core"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 autotests = false
 # The oldest toolchain the crate builds on with every feature on: the `cli`
