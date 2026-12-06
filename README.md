@@ -257,8 +257,6 @@ was writing out by hand:
 
 ```yaml
 - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@<ref>
-  with:
-    version: "0.11.0"
 ```
 
 Three repositories each carried a copy of `scripts/ci-install-chore.sh`, one
@@ -266,6 +264,18 @@ inlined the asset mapping four times, and a fifth hand-written copy asked for
 a tarball name that did not exist and 404'd on every scheduled run. The
 convention belongs to whoever publishes the releases, so it is spelled once,
 checksum-verified. Pin the `@ref`.
+
+There is no version input. It was a number each consumer wrote down and
+then forgot: the default and the documented snippet both said `0.11.0` and
+the newest release is `0.24.0`, and nothing in a consumer's diff showed
+that the installer had fallen a year behind — the same drift that left the
+per-repository copies of it on `0.11.0`. The action reads the newest
+release from `releases/latest`, downloads that tag's tarball, and checks it
+against the same tag's `checksums.txt`, so what runs is the release that
+published the asset names this action spells, and a download served by
+something other than that release fails the check. A repository that needs a
+particular `chore` pins it where its own `chores.yml` already says which
+version the tests ran against.
 
 ## Roadmap
 
