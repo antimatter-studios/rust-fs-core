@@ -82,8 +82,8 @@ def is_runner_housekeeping(line):
     """Preparing the runner or releasing the job's isolated guest."""
     return line in {
         "bash .github/actions/zfs-guest/destroy.sh",
-        "bash scripts/ci-ensure-packages.sh build-essential",
-        "python3 -c 'import yaml' 2>/dev/null || bash scripts/ci-ensure-packages.sh python3-yaml",
+        'bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential',
+        "python3 -c 'import yaml' 2>/dev/null || bash scripts/ci-ensure-packages.sh --via \"$CI_APT_WRAPPER\" python3-yaml",
     }
 
 
@@ -194,8 +194,8 @@ PY
     printf '\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo run --example extra\n'
 } > "$TMP/new-job.yml"
 refuses "a new Linux job" "job extra: no task of prove runs: cargo run --example extra" "$TMP/new-job.yml" "$CHORES"
-mutate "$CI" "$TMP/new-package.yml" 'ci-ensure-packages.sh build-essential' 'ci-ensure-packages.sh unexpected' -1
-refuses "an unrecognized setup command" "no task of prove runs: bash scripts/ci-ensure-packages.sh unexpected" "$TMP/new-package.yml" "$CHORES"
+mutate "$CI" "$TMP/new-package.yml" 'ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential' 'ci-ensure-packages.sh --via "$CI_APT_WRAPPER" unexpected' -1
+refuses "an unrecognized setup command" 'no task of prove runs: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" unexpected' "$TMP/new-package.yml" "$CHORES"
 mutate "$CI" "$TMP/new-runner.yml" 'bash .github/actions/zfs-guest/ci-runner.sh' 'bash scripts/other-runner.sh'
 refuses "an unrecognized test runner" "without the CI step's environment" "$TMP/new-runner.yml" "$CHORES"
 {

@@ -8,10 +8,14 @@ import sys
 import yaml
 
 with open(sys.argv[1], encoding="utf-8") as workflow:
-    jobs = yaml.safe_load(workflow)["jobs"]
+    document = yaml.safe_load(workflow)
+    jobs = document["jobs"]
+    wrapper = document["env"]["CI_APT_WRAPPER"]
 
-command = "bash scripts/ci-ensure-packages.sh build-essential"
+command = 'bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential'
 errors = []
+if wrapper != "sudo":
+    errors.append(f"CI_APT_WRAPPER is {wrapper!r}, and the runners need sudo")
 for name in ("fmt", "coverage", "msrv", "semver"):
     steps = jobs[name]["steps"]
     setup = [step for step in steps if "build-essential" in step.get("run", "")]
@@ -22,5 +26,5 @@ for name in ("fmt", "coverage", "msrv", "semver"):
 
 if errors:
     sys.exit("FAIL  " + "\nFAIL  ".join(errors))
-print("PASS  all four Linux jobs use the package guard on hosted and self-hosted runners")
+print("PASS  all four Linux jobs use the package guard with the runner's prefix")
 PY
