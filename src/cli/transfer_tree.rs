@@ -2,7 +2,11 @@
 //! before joining paths; callers must exclude concurrent destination mutation.
 use super::*;
 use crate::cli::listing::MAX_DEPTH;
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 /// A source entry's type. Symbolic links use `Other` and are never followed.
@@ -38,6 +42,30 @@ pub struct TreeEntry {
     /// Metadata for the child.
     pub metadata: TreeMetadata,
 }
+/// Where a directory listing continues, as [`TreeSource::read_dir_page`] gives
+/// it: bytes only the driver that issued them reads. It belongs to one
+/// directory and stays good while that directory does not change.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TreeCursor(Vec<u8>);
+impl TreeCursor {
+    /// A cursor from a driver's own bytes, or from ones a caller stored.
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+    /// The bytes [`Self::new`] takes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+/// Part of a directory, as [`TreeSource::read_dir_page`] returns it.
+#[derive(Clone, Debug)]
+pub struct TreePage {
+    /// The children on this page.
+    pub entries: Vec<TreeEntry>,
+    /// Where the next page starts; `None` when this page ends the directory.
+    pub next: Option<TreeCursor>,
+}
+
 /// A driver's directory listing, metadata and positioned file reads.
 pub trait TreeSource {
     /// Identity of this file captured from the opened image and filesystem.
@@ -77,10 +105,130 @@ pub trait TreeSource {
     /// Children with metadata that does not follow links. Listing failure is
     /// reported for the directory.
     fn read_dir(&mut self, path: &Path) -> Result<Vec<TreeEntry>, CliError>;
+    /// Whether the source pages directories itself, in bounded memory:
+    /// everything [`Self::read_dir_page`] holds is bounded by `limit` and a
+    /// fixed amount, however wide the directory is. False by default. A source
+    /// that answers true implements `read_dir_page`; a type that wraps another
+    /// source forwards both, or its directories are listed whole.
+    fn pages_directories(&self) -> bool {
+        false
+    }
+    /// Lists part of a directory: at most `limit` children, starting where
+    /// `after` says, or at the beginning. The pages in turn hold exactly what
+    /// [`Self::read_dir`] gives, in the same order. The same cursor gives the
+    /// same page again, also after other directories and files were read.
+    ///
+    /// A page with a `next` is not empty, and `next` is further on. A source
+    /// ends its pages, with an error where it must, on a damaged directory too:
+    /// cursors that repeat are caught, an endless run of new ones is not. An
+    /// entry that cannot be read is an error, never the end of the directory.
+    ///
+    /// The default refuses as unsupported: unless [`Self::pages_directories`],
+    /// use [`Self::visit_dir`] or `read_dir`.
+    fn read_dir_page(
+        &mut self,
+        _path: &Path,
+        _after: Option<&TreeCursor>,
+        _limit: NonZeroUsize,
+    ) -> Result<TreePage, CliError> {
+        Err(CliError::refused(
+            "paging a directory not supported by this source",
+        ))
+    }
+    /// Calls `visit` with each child of a directory until it breaks or fails.
+    /// Where [`Self::pages_directories`], it holds one page of at most `page`
+    /// children at a time, and `visit` sees the children of the pages before
+    /// one that fails. A page over its limit, an empty one with a next page,
+    /// and cursors that repeat are errors; `visit` may see some children again
+    /// before a repeat is found. Otherwise it is one [`Self::read_dir`].
+    fn visit_dir(
+        &mut self,
+        path: &Path,
+        page: NonZeroUsize,
+        visit: &mut dyn FnMut(TreeEntry) -> Result<ControlFlow<()>, CliError>,
+    ) -> Result<(), CliError> {
+        if !self.pages_directories() {
+            for entry in self.read_dir(path)? {
+                if visit(entry)?.is_break() {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        let mut pages = Pages::new(page);
+        while !pages.done {
+            for entry in pages.read(self, path)? {
+                if visit(entry)?.is_break() {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
     /// Read a regular file at an offset, with the same contract as FileSource.
     fn read_file_at(&mut self, path: &Path, offset: u64, buf: &mut [u8])
         -> Result<usize, CliError>;
 }
+/// Children an export asks a paging source for at a time.
+const EXPORT_PAGE: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+
+/// How far one directory's pages were read. A repeated cursor is found by
+/// Brent's method: `remembered` is the cursor `steps` pages back, moved up each
+/// time `steps` reaches `stride`, which doubles.
+struct Pages {
+    limit: NonZeroUsize,
+    after: Option<TreeCursor>,
+    remembered: Option<TreeCursor>,
+    steps: u64,
+    stride: u64,
+    /// The last page was read.
+    done: bool,
+}
+impl Pages {
+    fn new(limit: NonZeroUsize) -> Self {
+        Self {
+            limit,
+            after: None,
+            remembered: None,
+            steps: 0,
+            stride: 1,
+            done: false,
+        }
+    }
+    /// The next page's children, checked. `done` says whether it was the last;
+    /// after an error it stays false.
+    fn read<S: TreeSource + ?Sized>(
+        &mut self,
+        source: &mut S,
+        path: &Path,
+    ) -> Result<Vec<TreeEntry>, CliError> {
+        let invalid = |how| Err(CliError::failed(format!("invalid directory page: {how}")));
+        let TreePage { entries, next } =
+            source.read_dir_page(path, self.after.as_ref(), self.limit)?;
+        if entries.len() > self.limit.get() {
+            return invalid("over its limit");
+        }
+        if next.is_none() {
+            self.done = true;
+            return Ok(entries);
+        }
+        if entries.is_empty() {
+            return invalid("empty with a next page");
+        }
+        if next == self.remembered {
+            return invalid("its cursors repeat");
+        }
+        self.steps += 1;
+        if self.steps == self.stride {
+            self.remembered.clone_from(&next);
+            self.steps = 0;
+            self.stride = self.stride.saturating_mul(2);
+        }
+        self.after = next;
+        Ok(entries)
+    }
+}
+
 /// Opt-in tree behavior; the existing single-file API is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeOptions {
@@ -420,6 +568,88 @@ impl Drop for NameProbe {
         }
     }
 }
+/// What a directory's two readings must agree on, up to the end of a page.
+#[derive(Default)]
+struct Listed {
+    count: u64,
+    hash: DefaultHasher,
+}
+impl Listed {
+    fn add(&mut self, entry: &TreeEntry) {
+        self.count += 1;
+        entry.name.hash(&mut self.hash);
+        std::mem::discriminant(&entry.metadata.kind).hash(&mut self.hash);
+        entry.metadata.inode.hash(&mut self.hash);
+    }
+    /// The count and hash so far, 16 bytes.
+    fn mark(&self) -> (u64, u64) {
+        (self.count, self.hash.finish())
+    }
+}
+
+/// The children of a wide directory not queued yet, after every name of it was
+/// checked against the others.
+struct Rest {
+    path: PathBuf,
+    local: PathBuf,
+    depth: usize,
+    pages: Pages,
+    /// Positions of the refused names, which are reported already.
+    refused: VecDeque<u64>,
+    listed: Listed,
+    /// What `listed` must be after each page: 16 bytes per [`EXPORT_PAGE`]
+    /// children, so no child of a page that differs is queued.
+    expected: VecDeque<(u64, u64)>,
+    /// The directory's place in the report, and the status it was counted as.
+    item: usize,
+    status: usize,
+}
+impl Rest {
+    /// The next page's children. `pages.done` says whether it was the last.
+    fn next(&mut self, source: &mut dyn TreeSource) -> Result<Vec<Pending>, CliError> {
+        let changed = || CliError::failed("directory listing changed during the export");
+        let children = self.pages.read(source, &self.path)?;
+        let first = self.listed.count;
+        for child in &children {
+            self.listed.add(child);
+        }
+        // The whole page, before any of it is queued: the refused names are
+        // known by position only.
+        if self.expected.pop_front() != Some(self.listed.mark())
+            || self.pages.done != self.expected.is_empty()
+        {
+            return Err(changed());
+        }
+        let mut queued = Vec::new();
+        for (position, child) in (first..).zip(children) {
+            if self.refused.front() == Some(&position) {
+                self.refused.pop_front();
+            } else if !safe_name(&child.name) {
+                // Two pages may share a hash; an unsafe name is never joined.
+                return Err(changed());
+            } else {
+                queued.push(Pending::child(&self.path, &self.local, child, self.depth));
+            }
+        }
+        Ok(queued)
+    }
+}
+
+enum Pending {
+    Item(PathBuf, PathBuf, TreeMetadata, usize),
+    Rest(Box<Rest>),
+}
+impl Pending {
+    fn child(path: &Path, local: &Path, child: TreeEntry, depth: usize) -> Self {
+        Self::Item(
+            image_join(path, &child.name),
+            local.join(&child.name),
+            child.metadata,
+            depth.saturating_add(1),
+        )
+    }
+}
+
 /// Export a file or, with `recursive`, a directory into a local destination.
 /// Every visited item appears once in the report, with counts for all four
 /// statuses. A refused/skipped directory is not enumerated. Any incomplete
@@ -427,11 +657,20 @@ impl Drop for NameProbe {
 /// directories merge; symlinks and directory cycles are refused. Within each
 /// directory, the first source name wins and later names that the destination
 /// filesystem considers equivalent are refused, even with `--replace`.
+/// A source that pages is never asked for a whole directory. A directory of
+/// more than one page is paged twice: once to check every name before copying
+/// anything, so one that cannot be listed copies no child, and once to copy. A
+/// directory whose second reading fails or differs is reported as failed, and
+/// no child of the page that differs, or of a later one, is copied. Comparing
+/// the readings takes 16 bytes per 256 children of such a directory, and 8 per
+/// refused name, until it is copied.
 /// No snapshot or protection against concurrent source/destination mutation
 /// is promised.
 /// On Unix, cancellation stops further items, retains completed entries, and
 /// reports the in-flight and queued paths with status 130 (SIGINT) or 143
 /// (SIGTERM). Cancellation is the exception to continuing after item errors.
+/// A queued path with `"remaining": true` is a paged directory, for the children
+/// not listed yet. Nothing is in flight when the signal is seen between pages.
 pub fn export_tree(
     request: &ExportRequest,
     source: &mut dyn TreeSource,
@@ -518,11 +757,38 @@ fn totals(
     listings: &mut ListingCache,
     cancellation: &Cancellation,
 ) -> Option<(u64, u64)> {
-    let mut pending = vec![(root.to_path_buf(), metadata, 0usize)];
+    enum Pending {
+        Item(PathBuf, TreeMetadata, usize),
+        /// The pages of a wide directory not read yet.
+        Rest(PathBuf, Pages, usize),
+    }
+    let queue = |pending: &mut Vec<_>, path: &Path, children: &[TreeEntry], depth: usize| {
+        for child in children.iter().filter(|child| safe_name(&child.name)) {
+            pending.push(Pending::Item(
+                image_join(path, &child.name),
+                child.metadata.clone(),
+                depth.saturating_add(1),
+            ));
+        }
+    };
+    let mut pending = vec![Pending::Item(root.to_path_buf(), metadata, 0usize)];
     let mut seen = HashSet::new();
     let (mut bytes, mut files) = (0u64, 0u64);
-    while let Some((path, metadata, depth)) = pending.pop() {
+    while let Some(next) = pending.pop() {
         cancellation.check(0, 0).ok()?;
+        let (path, metadata, depth) = match next {
+            Pending::Item(path, metadata, depth) => (path, metadata, depth),
+            Pending::Rest(path, mut pages, depth) => {
+                let children = pages.read(source, &path).ok()?;
+                let done = pages.done;
+                let parent = path.clone();
+                if !done {
+                    pending.push(Pending::Rest(path, pages, depth));
+                }
+                queue(&mut pending, &parent, &children, depth);
+                continue;
+            }
+        };
         if depth > max_depth {
             return None;
         }
@@ -535,17 +801,21 @@ fn totals(
                 if !seen.insert(metadata.inode) {
                     return None;
                 }
-                let children = source.read_dir(&path).ok()?;
-                for child in &children {
-                    if safe_name(&child.name) {
-                        pending.push((
-                            image_join(&path, &child.name),
-                            child.metadata.clone(),
-                            depth.saturating_add(1),
-                        ));
+                if source.pages_directories() {
+                    let mut pages = Pages::new(EXPORT_PAGE);
+                    let children = pages.read(source, &path).ok()?;
+                    if !pages.done {
+                        pending.push(Pending::Rest(path.clone(), pages, depth));
+                        queue(&mut pending, &path, &children, depth);
+                        continue;
                     }
+                    queue(&mut pending, &path, &children, depth);
+                    listings.keep(path, children);
+                } else {
+                    let children = source.read_dir(&path).ok()?;
+                    queue(&mut pending, &path, &children, depth);
+                    listings.keep(path, children);
                 }
-                listings.keep(path, children);
             }
             TreeKind::Other => {}
         }
@@ -556,7 +826,8 @@ fn totals(
 /// Export a tree with pre-counted logical regular-file totals and stderr-only
 /// progress. Totals are unknown when metadata cannot be enumerated completely.
 /// Listings are cached to avoid reading directories twice or changing captured
-/// access times during counting. No source snapshot is promised.
+/// access times during counting; a directory of more than one page is not
+/// cached but paged again. No source snapshot is promised.
 pub fn export_tree_with_progress(
     request: &ExportRequest,
     source: &mut dyn TreeSource,
@@ -654,7 +925,7 @@ pub(super) fn export_tree_recorded(
         );
         progress.set_totals(totals.map(|t| t.0), totals.map(|t| t.1));
     }
-    let mut pending = vec![(root, dest.clone(), metadata, 0usize)];
+    let mut pending = vec![Pending::Item(root, dest.clone(), metadata, 0usize)];
     let mut directories = HashSet::new();
     let mut files: HashMap<u64, (PathBuf, Copied)> = HashMap::new();
     let mut items = Vec::new();
@@ -664,7 +935,33 @@ pub(super) fn export_tree_recorded(
     let mut in_flight = Json::Null;
     let mut merged = 0u64;
     let mut deferred_times = Vec::new();
-    while let Some((path, local, metadata, depth)) = pending.pop() {
+    while let Some(next) = pending.pop() {
+        let (path, local, metadata, depth) = match next {
+            Pending::Item(path, local, metadata, depth) => (path, local, metadata, depth),
+            Pending::Rest(mut rest) => {
+                if let Err(e) = cancellation.check(0, 0) {
+                    cancel_code = e.code;
+                    pending.push(Pending::Rest(rest));
+                    break;
+                }
+                match rest.next(source) {
+                    Ok(queued) => {
+                        if !rest.pages.done {
+                            pending.push(Pending::Rest(rest));
+                        }
+                        pending.extend(queued.into_iter().rev());
+                    }
+                    Err(e) => {
+                        counts[rest.status] -= 1;
+                        counts[3] += 1;
+                        amend(&mut items[rest.item], &e.message, true);
+                        // A failed directory is not given its times.
+                        deferred_times.retain(|(_, _, item)| *item != rest.item);
+                    }
+                }
+                continue;
+            }
+        };
         let regular = metadata.kind == TreeKind::File;
         if regular {
             progress.begin_file(&path, Some(metadata.size));
@@ -673,6 +970,7 @@ pub(super) fn export_tree_recorded(
         let mut evidence = Json::Null;
         let mut identity = None;
         let mut completion = None;
+        let mut rest = None;
         let result = (|| -> Result<usize, CliError> {
             cancellation.check(0, metadata.size)?;
             if depth > options.max_depth {
@@ -826,53 +1124,87 @@ pub(super) fn export_tree_recorded(
                     } else {
                         fs::create_dir(&local).map_err(|e| CliError::failed(e.to_string()))?;
                     }
-                    let children = match listings.take(&path) {
+                    let mut pages = None;
+                    let mut children = match listings.take(&path) {
                         Some(children) => children,
+                        None if source.pages_directories() => {
+                            pages.insert(Pages::new(EXPORT_PAGE)).read(source, &path)?
+                        }
                         None => source.read_dir(&path)?,
                     };
+                    let mut pages = pages.filter(|pages| !pages.done);
+                    let wide = pages.is_some();
                     cancellation.check(0, 0)?;
                     let probe = NameProbe::new(&local)?;
                     let mut queued = Vec::new();
-                    for child in children {
-                        let checked = if safe_name(&child.name) {
-                            probe.reserve(&child.name)
-                        } else {
-                            Err(CliError::refused("unsafe entry name"))
-                        };
-                        if let Err(e) = checked {
-                            let status = if e.code == super::super::output::EXIT_UNSUPPORTED {
-                                2
+                    let mut refused = VecDeque::new();
+                    let mut listed = Listed::default();
+                    let mut expected = VecDeque::new();
+                    loop {
+                        for child in children {
+                            let position = listed.count;
+                            listed.add(&child);
+                            let checked = if safe_name(&child.name) {
+                                probe.reserve(&child.name)
                             } else {
-                                3
+                                Err(CliError::refused("unsafe entry name"))
                             };
-                            counts[status] += 1;
-                            items.push(Json::object([
-                                ("parent", Json::from(path.display().to_string())),
-                                (
-                                    "name",
-                                    Json::from(child.name.to_string_lossy().into_owned()),
-                                ),
-                                (
-                                    "status",
-                                    Json::from(
-                                        ["completed", "skipped", "refused", "failed"][status],
+                            if let Err(e) = checked {
+                                let status = if e.code == super::super::output::EXIT_UNSUPPORTED {
+                                    2
+                                } else {
+                                    3
+                                };
+                                counts[status] += 1;
+                                items.push(Json::object([
+                                    ("parent", Json::from(path.display().to_string())),
+                                    (
+                                        "name",
+                                        Json::from(child.name.to_string_lossy().into_owned()),
                                     ),
-                                ),
-                                ("reason", Json::from(e.message)),
-                            ]));
-                        } else {
-                            queued.push((
-                                image_join(&path, &child.name),
-                                local.join(&child.name),
-                                child.metadata,
-                                depth.saturating_add(1),
-                            ));
+                                    (
+                                        "status",
+                                        Json::from(
+                                            ["completed", "skipped", "refused", "failed"][status],
+                                        ),
+                                    ),
+                                    ("reason", Json::from(e.message)),
+                                ]));
+                                if wide {
+                                    refused.push_back(position);
+                                }
+                            } else if !wide {
+                                queued.push(Pending::child(&path, &local, child, depth));
+                            }
+                        }
+                        if wide {
+                            expected.push_back(listed.mark());
+                        }
+                        match &mut pages {
+                            Some(pages) if !pages.done => {
+                                cancellation.check(0, 0)?;
+                                children = pages.read(source, &path)?;
+                            }
+                            _ => break,
                         }
                     }
                     probe.finish()?;
                     // The stack is LIFO; reversing preserves the driver's
                     // listing order, including which spelling wins a collision.
                     pending.extend(queued.into_iter().rev());
+                    if wide {
+                        rest = Some(Box::new(Rest {
+                            path: path.clone(),
+                            local: local.clone(),
+                            depth,
+                            pages: Pages::new(EXPORT_PAGE),
+                            refused,
+                            listed: Listed::default(),
+                            expected,
+                            item: 0,
+                            status: 0,
+                        }));
+                    }
                 }
             }
             Ok(0)
@@ -918,6 +1250,10 @@ pub(super) fn export_tree_recorded(
         if status == 0 && times.preserve_times && metadata.kind == TreeKind::Directory {
             deferred_times.push((local.clone(), metadata, items.len()));
         }
+        if let Some(mut rest) = rest {
+            (rest.item, rest.status) = (items.len(), status);
+            pending.push(Pending::Rest(rest));
+        }
         items.push(Json::object([
             ("path", Json::from(path.display().to_string())),
             ("destination", Json::from(local.display().to_string())),
@@ -946,17 +1282,7 @@ pub(super) fn export_tree_recorded(
             counts[0] -= 1;
             counts[3] += 1;
         }
-        if let Json::Obj(fields) = &mut items[index] {
-            for (key, value) in fields {
-                if key == "reason" {
-                    if let Json::Str(reason) = value {
-                        append_reason(reason, &note);
-                    }
-                } else if key == "status" && failed {
-                    *value = Json::from("failed");
-                }
-            }
-        }
+        amend(&mut items[index], &note, failed);
     }
     Ok(Outcome::report(Json::object([
         ("completed", Json::from(counts[0])),
@@ -980,11 +1306,19 @@ pub(super) fn export_tree_recorded(
                 pending
                     .into_iter()
                     .rev()
-                    .map(|(path, local, _, _)| {
-                        Json::object([
+                    .map(|pending| {
+                        let (path, local, remaining) = match &pending {
+                            Pending::Item(path, local, ..) => (path, local, false),
+                            Pending::Rest(rest) => (&rest.path, &rest.local, true),
+                        };
+                        let mut fields = vec![
                             ("path", Json::from(path.display().to_string())),
                             ("destination", Json::from(local.display().to_string())),
-                        ])
+                        ];
+                        if remaining {
+                            fields.push(("remaining", Json::from(true)));
+                        }
+                        Json::object(fields)
                     })
                     .collect(),
             ),
@@ -996,6 +1330,21 @@ pub(super) fn export_tree_recorded(
     } else {
         tree_exit_code(&counts, verified_skips)
     }))
+}
+
+/// Adds to a reported item's reason, and makes it failed.
+fn amend(item: &mut Json, note: &str, failed: bool) {
+    if let Json::Obj(fields) = item {
+        for (key, value) in fields {
+            if key == "reason" {
+                if let Json::Str(reason) = value {
+                    append_reason(reason, note);
+                }
+            } else if key == "status" && failed {
+                *value = Json::from("failed");
+            }
+        }
+    }
 }
 
 /// The exit status of a tree transfer that ran to its end, from its counts of

@@ -106,7 +106,7 @@ pub use tree::{
     export_args_with_links, export_args_with_times, export_args_with_tree, export_tree,
     export_tree_with_links, export_tree_with_progress, export_tree_with_sparse,
     export_tree_with_times, export_tree_with_xattrs_and_progress, LinkOptions, SymbolicLink,
-    TimeOptions, TreeEntry, TreeKind, TreeMetadata, TreeOptions, TreeSource,
+    TimeOptions, TreeCursor, TreeEntry, TreeKind, TreeMetadata, TreeOptions, TreePage, TreeSource,
 };
 
 #[cfg(test)]

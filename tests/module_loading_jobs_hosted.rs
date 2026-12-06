@@ -179,8 +179,8 @@ fn judged(text: &str) -> Vec<(String, bool, String)> {
 fn every_module_loading_job_runs_where_modules_can_be_loaded() {
     let (checked, offending) = judged_in(&workflows_dir());
     // Fewer would mean the detection stopped finding the jobs, and the test
-    // would pass having checked nothing: ci.yml's coverage job and
-    // release.yml's test job both use the ZFS guest.
+    // would pass having checked nothing: ci.yml's coverage job, Linux's one
+    // run of the suite, and release.yml's test job use the ZFS guest.
     assert!(
         checked >= 2,
         "expected at least 2 module-loading Linux jobs, found {checked}"

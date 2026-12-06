@@ -294,7 +294,7 @@ tasks:
         bash scripts/prove.sh
         --not-covered "test / macos-latest"
         --not-covered "test / windows-latest"
-        lint check:ci-gate test:scripts check:build check:package test:debug
+        lint check:ci-gate check:release-gate test:scripts check:build check:package test:debug
         check:doc coverage check:msrv check:semver
 
   check:build:
@@ -370,6 +370,13 @@ tasks:
     # partly by checking its own CI config.
     cmds:
       - bash scripts/check-ready-ci-gate.sh
+
+  check:release-gate:
+    desc: release.yml attests the crate it publishes (and, in a driver, calls release-cli at the pinned core tag)
+    # Every repository in the family runs the same script, from its core
+    # sibling: `bash ../rust-fs-core/scripts/release-gate.sh`.
+    cmds:
+      - bash scripts/core.sh release-gate
 
   check:semver:
     desc: Refuse a public-API break the version in Cargo.toml does not declare
