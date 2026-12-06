@@ -15,6 +15,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install XFS tools
-        run: bash scripts/ci-ensure-packages.sh xfsprogs
+        run: bash scripts/ci-ensure-packages.sh --via sudo xfsprogs
       - name: Compare eager and on-demand fixture builds
         run: bash tests/fixtures/xfs/compare.sh
