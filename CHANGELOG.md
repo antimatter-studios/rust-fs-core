@@ -12,6 +12,87 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-06
+
+### Added
+
+- The debug and release tiers report their full selected test count before the first test starts.
+
+- `scripts/tier.sh progress [LOG-NAME]` prints how far each tier has got, as `scripts/tier-progress.sh` does.
+- A tier that passes records its duration and each test binary's duration in `tmp/logs/<log>.history`, and the next run's ETA is worked out from it.
+
+- Ask a shared Linux guest for the test tier progress of each ready suite run.
+
+- **Shared scripts for releases versioned by tags.** `release-version.sh`,
+  `release-tag.sh`, `release-set-version.sh`, `release-notes.sh` and
+  `changelog-publish.sh` tag each merged `feat:` or `fix:` pull request, start
+  its release, write the version into the CI checkout and generate the notes and
+  the changelog, with no release commit. No repository uses them until it
+  adopts them (`docs/release-by-tag.md`).
+- **The semver check can take its bump from the pull request title.** Set
+  `SEMVER_CHECK_PR_TITLE`; without it the check reads `Cargo.toml` as before.
+
+- `PrimitiveAPI::alternate_copies` lets drivers list a structure's journal,
+  log or mirror copies with their locations and recorded sequence or time.
+  The primitive conformance suite checks that each listed copy reads through
+  `read_extent`.
+
+- **A volume's extents can be on more than one device.** `layers::JoinedSource`
+  reads several devices as one source, a missing or short one included, and
+  `layers::DeviceMap`, returned by the new defaulted `PrimitiveAPI::devices`,
+  says which device holds each byte. Conformance checks that the map covers the
+  source (`primitive.devices-cover-source`).
+
+- **The salvage conformance set runs over sources, holding no image in
+  memory.** A driver implements `layers::conformance::salvage::SourceDriver` and
+  calls `run_sources`: it gives a healthy source to read, describes each damaged
+  case as a source of its own (`DamagedSource`, usually an `Overlay` of the
+  damage on the healthy one), and its strict API is handed an owned source it can
+  mount. `Driver` and `run` are unchanged (#493).
+
+- **A driver can list a directory in pages of bounded size.** A driver that can page in bounded memory answers true from `FileAPI::pages_directories` and implements `read_dir_page`, which returns at most the entries asked for and a `DirCursor` to resume from, and `node_identity`. The conformance checks compare its pages, order and objects with its listings. Other drivers need no change, and their `read_dir_page` is `ApiError::Unsupported`.
+- `FileAPI::visit_dir` calls a visitor with each entry of a directory, page by page where the driver pages and from one `read_dir` otherwise. Path lookup uses it.
+
+- **A tree export lists a wide folder in pages of bounded size.** A source that can page in bounded memory answers true from `TreeSource::pages_directories` and implements `read_dir_page`, which returns a `TreePage` of at most the children asked for and a `TreeCursor` to resume from. The export and its progress totals then hold one page per folder level instead of whole folders, plus 16 bytes per 256 children to compare the two readings a wide folder gets. A folder whose second reading fails or differs is reported as failed, and nothing of the page that differs is copied. Other sources need no change.
+- `TreeSource::visit_dir` calls a visitor with each child of a folder, page by page where the source pages and from one `read_dir` otherwise.
+
+- Salvage walks and materialization plans can describe one encoded unit stored in several physical ranges. The decoder reads them as one byte stream in list order.
+
+- **A release thanks its outside contributors.** `changelog-gather.sh` ends the release's section with `### Thanks to outside contributors`, naming each person outside the organisation who authored, co-authored or started a pull request in the release, with those pull requests; a pull request that continues another credits the original author. `scripts/changelog-contributors.sh` works the list out from GitHub; `CHANGELOG_CONTRIBUTORS=skip` leaves it out.
+
+- Build named test disk images from TOML recipes on demand, with checksum-verified stored seeds and a cache shared by parallel tests.
+
+- Driver tests can use sparse disk images, private snapshots, bounded copy-on-write cases, streaming byte comparisons and SHA-256, with counted device saves by default.
+
+- **`test_support::saves` checks which files a test asks to be saved, and does not save them** (feature `test-support`). A test turns it on for a folder of its own with `Saves::in_folder`, and `expect` names the files. Every other save in the program is made. It counts on Linux; elsewhere all saves are made.
+
+- **`scripts/nosync-run.sh` runs a cargo command whose test programs force nothing to the disk**, Linux only. It is only for tests that start command-line tools, in files a repository has read and found to prove nothing about a save. The library it loads is built from source for the run and is never part of the crate. `scripts/nosync-check.sh` holds a repository's lists of the files that run so and of the files that prove saves.
+
+### Changed
+
+- **`scripts/prove.sh` names a log for every task.** Each task's output is kept in `tmp/logs/prove-TASK.log`, a tier log is named only when the run wrote it, `--not-covered JOB` lists the CI jobs an arm64 Mac does not cover, and `--version` states the contract.
+
+- `scripts/tier-progress.sh` reports a cargo tier's phase: crates compiled against `Cargo.lock` while it builds, and tests done against the total known so far while it tests. An ETA with no earlier run to use says it comes from the rate alone.
+
+### Fixed
+
+- `scripts/tier-progress.sh` counts the failed tests in a log from `cargo test -- --quiet`, and no longer counts a test binary's `test result: FAILED.` line as a failed test.
+
+- Shared guest Rust suites resolve staged Cargo siblings from their own run and keep build artifacts separate across worktrees.
+
+- **A recursive export or import on Windows names files inside the image with
+  `/`.** The shared traversal joined image paths with the host's separator, so a
+  driver found no nested entry, and the reports held backslashes (#489).
+
+- Tree export progress retains a bounded cache of directory listings and rereads uncached listings during the transfer.
+
+- **A Windows volume that disappears while the mounts are checked no longer fails a transfer.** Listing the volumes and asking each one is not atomic, and a virtual disk detached in between made the question fail with "A device which does not exist was specified" (os error 433), stopping the transfer. A volume that says it is gone (433, or 1167 "device not connected") is looked for again in a fresh listing: if it is no longer named it holds no image and is left out; if it is still named it is asked again, up to three times, and then the error stands. Every other error still stops the check.
+
+- **A Windows volume that disappears is also recognised when it answers "no longer available" (os error 55) or "not ready" (21).** Only 433 and 1167 were. As with those, it is left out only if a fresh listing no longer names it. If it is still listed and still fails, the check stops with the error, as before.
+- **A Windows volume that was left out and comes back is asked again.** It was never asked a second time, so a volume in use could be ignored. A volume is now left out only after two listings in a row without it.
+
+- Windows mount checks give recently detached volumes time to disappear from the system volume list before returning an error.
+
 ## [0.5.1] — 2026-11-20
 
 ### Fixed
@@ -1315,7 +1396,8 @@ rather than by recollection.
 - `OwnedRwSlice` and the `fs_core_device_slice_ro` / `_rw` C ABI, for
   addressing a partition inside a whole-disk device.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.4.6...v0.5.0
 [0.4.6]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.4.5...v0.4.6
