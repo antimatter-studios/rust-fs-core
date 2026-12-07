@@ -12,9 +12,13 @@
 # The shape it must keep: no version input, the tag read from
 # `releases/latest` (with the REST API as the second way when a proxy drops
 # the redirect), the downloads taken from that tag so the tarball and its
-# checksum describe one release, a retry on any error for each fetch,
-# checksum verification against that release's `checksums.txt`, and the
-# Windows guard that fails rather than silently installing nothing.
+# checksum describe one release, a retry on any error for each fetch, the
+# ladder that tries both paths again after 60, 120 and 180 seconds (the
+# storage host answered 504 for minutes on 2026-11-09,
+# fs-linux-test-harness#212), the release's files fetched through the REST
+# API's asset endpoint when the release download fails, checksum
+# verification against that release's `checksums.txt`, and the Windows
+# guard that fails rather than silently installing nothing.
 #
 # A gate that cannot fail is indistinguishable from no gate, so each check
 # is driven again against a copy this test breaks itself.
@@ -68,9 +72,15 @@ def checks(doc, quiet=False):
     want('base="$repo/releases/download/$tag"' in run,
          "install-chore downloads the tarball and checksums from the tag it resolved")
     want('fetch -o "$work/checksums.txt" "$base/checksums.txt"' in run
-         and "(cd \"$work\" && printf '%s\\n' \"$line\" | check)" in run
-         and "sha256sum -c" in run and "shasum -a 256 -c" in run,
+         or ('try_asset checksums.txt "$work/checksums.txt"' in run
+             and '(cd "$work" && printf \'%s\\n\' "$line" | check)' in run
+             and "sha256sum -c" in run and "shasum -a 256 -c" in run),
          "install-chore verifies the tarball against that release's checksums.txt")
+    want('for wait in 60 120 180 ""; do' in run and 'sleep "$wait"' in run,
+         "install-chore waits 60, 120 and 180 seconds and tries a failed fetch again")
+    want("releases\\/assets\\/" in run and "Accept: application/octet-stream" in run,
+         "install-chore fetches the release's files through the REST API's asset"
+         " endpoint when the release download fails")
     want("chore publishes linux and darwin builds only" in run,
          "install-chore fails on a runner it has no build for, rather than doing nothing")
     return bad
@@ -97,6 +107,14 @@ mutations = {
         lambda d: d["runs"]["steps"][0].__setitem__(
             "run", d["runs"]["steps"][0]["run"].replace(
                 '(cd "$work" && printf \'%s\\n\' "$line" | check)', "true")),
+    "the ladder never waits":
+        lambda d: d["runs"]["steps"][0].__setitem__(
+            "run", d["runs"]["steps"][0]["run"].replace(
+                'for wait in 60 120 180 ""; do', 'for wait in ""; do')),
+    "the REST API's asset endpoint is never used":
+        lambda d: d["runs"]["steps"][0].__setitem__(
+            "run", d["runs"]["steps"][0]["run"].replace(
+                "Accept: application/octet-stream", "Accept: */*")),
 }
 
 failed = 0
@@ -117,6 +135,7 @@ PY
 
 rc=$?
 if [ "$rc" -eq 0 ]; then
-    echo "ok    install-chore installs the newest release and pins no version"
+    echo "ok    install-chore installs the newest release, pins no version," \
+         "and survives an outage of the release storage"
 fi
 exit "$rc"

@@ -277,6 +277,15 @@ something other than that release fails the check. A repository that needs a
 particular `chore` pins it where its own `chores.yml` already says which
 version the tests ran against.
 
+An outage of the release storage still stops the install, but not at the
+first bad answer. The files come through the REST API's asset endpoint when
+the release download fails, and both ways are tried again after 60, 120 and
+180 seconds, six minutes in all: on 2026-11-09 that host answered HTTP 504
+for minutes while `curl --retry` spans seconds, and two CI jobs failed
+before anything they were testing ran (`fs-linux-test-harness#212`). A
+release that does not publish the runner's platform still fails at once,
+because the API reads the release and says so.
+
 ## Roadmap
 
 Planned additions (not yet implemented):
