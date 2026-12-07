@@ -52,6 +52,15 @@ description: >-
 # A STEP-level `if:`, not a job-level one. A job-level `if:` makes the
 # whole job non-gating, which is a different decision with its own cost --
 # see `chore help ci-gate`.
+#
+# AN OUTAGE. Two things moved here from the harness's copy of this
+# installer when the consumers came to use this one. The release's files are
+# fetched through the REST API's asset endpoint when the release download
+# fails, and both ways are tried again after 60, 120 and 180 seconds. The
+# storage host answered HTTP 504 for minutes on 2026-11-09 while curl's
+# retries span seconds, and two CI jobs failed before anything they were
+# testing ran (fs-linux-test-harness#212). A missing asset still fails at
+# once: the API reads the release and says it does not have that platform.
 
 inputs:
   destination:
@@ -103,12 +112,46 @@ runs:
         esac
 
         repo="https://github.com/antimatter-studios/chore"
+        api_base="${GITHUB_API_URL:-https://api.github.com}/repos/antimatter-studios/chore"
 
         # GitHub's release download answers an occasional HTTP 500, and a
         # proxy in front of it answers 502, so every fetch retries on any
-        # error. The checksum check below still guards what was fetched.
-        fetch() {
+        # error. curl's retries span seconds; the ladder below is what
+        # covers an outage that lasts minutes.
+        download() {
             curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$@"
+        }
+        # A GitHub REST API call, authenticated with the job's token when it
+        # has one. The token never reaches the storage host a call
+        # redirects to, because curl drops an Authorization header when a
+        # redirect changes host.
+        rest() {
+            if [ -n "${GH_TOKEN:-}" ]; then
+                download -H "Authorization: Bearer $GH_TOKEN" "$@"
+            else
+                download "$@"
+            fi
+        }
+
+        # ONE FETCH IS NOT ENOUGH FOR AN OUTAGE. On 2026-11-09 the storage
+        # host answered HTTP 504 to every attempt at the release download
+        # for minutes, and curl's five retries span seconds, so both CI
+        # jobs that hit it failed before anything they were testing ran
+        # (fs-linux-test-harness#212). Its installer therefore waits and
+        # tries the whole thing again, six minutes in all, and that ladder
+        # is folded in here: one copy of the installer is the whole point,
+        # so it keeps the one behaviour a consumer used to get from the
+        # harness's copy.
+        ladder() {
+            local what="$1" wait
+            shift
+            for wait in 60 120 180 ""; do
+                if "$@"; then return 0; fi
+                [ -n "$wait" ] || break
+                echo "::warning::$what; trying again in ${wait}s" >&2
+                sleep "$wait"
+            done
+            return 1
         }
 
         # WHICH RELEASE. `releases/latest` redirects to the newest tag, and
@@ -116,28 +159,32 @@ runs:
         # version that can disagree with the release the files come from.
         # The redirect is retried like any download; when a proxy drops it
         # instead, the REST API names the same release as a document.
-        tag="$(fetch -o /dev/null -w '%{url_effective}' "$repo/releases/latest" || true)"
-        case "$tag" in
-            */releases/tag/v*) tag="${tag##*/}" ;;
-            *)
-                api="${GITHUB_API_URL:-https://api.github.com}/repos/antimatter-studios/chore/releases/latest"
-                set -- -H 'Accept: application/vnd.github+json'
-                [ -n "${GH_TOKEN:-}" ] && set -- "$@" -H "Authorization: Bearer $GH_TOKEN"
-                json="$(fetch "$@" "$api" || true)"
-                tag="$(printf '%s' "$json" |
-                    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-                ;;
-        esac
-        case "$tag" in
-            v[0-9]*) ;;
-            *)
-                echo "::error::the newest chore release cannot be named: the" \
-                     "\`releases/latest\` redirect answered \`${tag:-nothing}\` and the" \
-                     "REST API named no tag. Chore has released nothing, or both" \
-                     "endpoints are down -- there is no version input to fall back on." >&2
-                exit 1
-                ;;
-        esac
+        name_tag() {
+            local redirect json
+            redirect="$(download -o /dev/null -w '%{url_effective}' \
+                "$repo/releases/latest" || true)"
+            case "$redirect" in
+                */releases/tag/v[0-9]*) tag="${redirect##*/}"; return 0 ;;
+            esac
+            json="$(rest -H 'Accept: application/vnd.github+json' \
+                "$api_base/releases/latest" || true)"
+            tag="$(printf '%s' "$json" |
+                sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+            case "$tag" in
+                v[0-9]*) return 0 ;;
+            esac
+            tag=""
+            return 1
+        }
+        tag=""
+        ladder "the newest chore release cannot be named" name_tag || {
+            echo "::error::the newest chore release cannot be named: the" \
+                 "\`releases/latest\` redirect and the REST API both named nothing" \
+                 "after six minutes of trying. Chore has released nothing, or" \
+                 "both endpoints are down -- there is no version input to fall" \
+                 "back on." >&2
+            exit 1
+        }
         version="${tag#v}"
 
         # Both files come from the tag the redirect named, not from
@@ -149,15 +196,62 @@ runs:
         work="${RUNNER_TEMP:-$(mktemp -d)}/install-chore"
         mkdir -p "$work"
 
-        # `curl -f` turns a 404 into a non-zero exit instead of a 9-byte
-        # "Not Found" that `tar` then fails to read, which is the failure
-        # that reads as a corrupt archive.
-        fetch -o "$work/$tarball" "$base/$tarball" || {
+        # one attempt at a release file, then the same file through the
+        # REST API's asset endpoint. A release download that fails on its
+        # own is answered that way without a wait; both paths redirect to
+        # the same storage host, so an outage there fails both at once and
+        # is the ladder's to cover.
+        release_json=""
+        try_asset() {
+            local name="$1" out="$2" url
+            # `curl -f` turns a 404 into a non-zero exit instead of a 9-byte
+            # "Not Found" that `tar` then fails to read, which is the
+            # failure that reads as a corrupt archive.
+            if download -o "$out" "$base/$name"; then
+                return 0
+            fi
+            echo "::warning::the release download of $name failed; fetching it through the GitHub REST API" >&2
+            if [ -z "$release_json" ]; then
+                release_json="$(rest -H 'Accept: application/vnd.github+json' \
+                    "$api_base/releases/tags/$tag")" || {
+                    release_json=""
+                    echo "the REST API lookup of $tag failed" >&2
+                    return 1
+                }
+            fi
+            # The asset's own API url, which comes before its name in each
+            # asset. awk reads to the end, so no writer in the pipe dies of
+            # SIGPIPE.
+            url="$(printf '%s\n' "$release_json" | tr ',{}[]' '\n\n\n\n\n' |
+                awk -v want="$name" '
+                    { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+                    /^"url": *"[^"]*\/releases\/assets\/[0-9]+"$/ {
+                        u = $0; sub(/^"url": *"/, "", u); sub(/"$/, "", u)
+                    }
+                    /^"name": *"/ {
+                        n = $0; sub(/^"name": *"/, "", n); sub(/"$/, "", n)
+                        if (n == want && u != "" && !found) { print u; found = 1 }
+                    }')"
+            # A release the API read and does not have this asset for is a
+            # definite answer, not something to wait on: it does not
+            # publish this platform.
+            [ -n "$url" ] || {
+                echo "::error::$tag has no asset named $name -- it does not" \
+                     "publish ${os}-${arch}." >&2
+                exit 1
+            }
+            rest -H 'Accept: application/octet-stream' -o "$out" "$url"
+        }
+
+        ladder "every path to $tarball failed" try_asset "$tarball" "$work/$tarball" || {
             echo "::error::cannot download $tarball from $base -- does $tag" \
                  "publish ${os}-${arch}?" >&2
             exit 1
         }
-        fetch -o "$work/checksums.txt" "$base/checksums.txt"
+        ladder "every path to checksums.txt failed" try_asset checksums.txt "$work/checksums.txt" || {
+            echo "::error::cannot download checksums.txt from $base" >&2
+            exit 1
+        }
 
         # macOS has no sha256sum; `shasum -a 256` reads the same format.
         # Verified rather than trusted: the tarball is fetched over the
