@@ -89,9 +89,18 @@ fn load(yaml: &str) -> Yaml<'_> {
     docs.remove(0)
 }
 
+/// The workflow's text, with the checkout's line endings read as `\n`.
+///
+/// `the_reader_discriminates` breaks the workflow by splicing multi-line
+/// literals into it, and a Windows checkout has CRLF, so every one of those
+/// splices would match nothing and that test would report a gap the workflow
+/// does not have. Normalised here, once, rather than as a `\r\n` variant of
+/// each literal below; it is what `src/ffi.rs` does in front of its markers
+/// for the same reason.
 fn workflow() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(WORKFLOW);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {WORKFLOW}: {e}"))
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {WORKFLOW}: {e}"));
+    text.replace("\r\n", "\n")
 }
 
 /// The text above `on:`: the header is where the arguments are written, and a
