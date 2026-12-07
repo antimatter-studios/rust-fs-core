@@ -229,12 +229,12 @@ jobs:
           persist-credentials: false
       # One copy of the asset naming, in the newest release: a version input is
       # a number every consumer wrote down and then forgot (chore#52).
-      # PINNED TO A COMMIT, because the release that carries this installer
-      # (#597) is not cut yet: every tag up to v0.5.2 still takes a chore
-      # version from its own input. This commit installs the newest release
-      # and survives an outage of the release storage, and it cannot move;
-      # the line moves to the first tag after v0.5.2 that has it.
-      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@c1d9f24218f79cbac29a72cd1bf0770378ee13bc
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: chore is the newest release, and not older than this call names
         if: inputs.chore-version != 'latest'
         env:
@@ -308,12 +308,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      # PINNED TO A COMMIT, because the release that carries this installer
-      # (#597) is not cut yet: every tag up to v0.5.2 still takes a chore
-      # version from its own input. This commit installs the newest release
-      # and survives an outage of the release storage, and it cannot move;
-      # the line moves to the first tag after v0.5.2 that has it.
-      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@c1d9f24218f79cbac29a72cd1bf0770378ee13bc
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: chore is the newest release, and not older than this call names
         if: inputs.chore-version != 'latest'
         env:
@@ -382,12 +382,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      # PINNED TO A COMMIT, because the release that carries this installer
-      # (#597) is not cut yet: every tag up to v0.5.2 still takes a chore
-      # version from its own input. This commit installs the newest release
-      # and survives an outage of the release storage, and it cannot move;
-      # the line moves to the first tag after v0.5.2 that has it.
-      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@c1d9f24218f79cbac29a72cd1bf0770378ee13bc
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: chore is the newest release, and not older than this call names
         if: inputs.chore-version != 'latest'
         env:
@@ -493,12 +493,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      # PINNED TO A COMMIT, because the release that carries this installer
-      # (#597) is not cut yet: every tag up to v0.5.2 still takes a chore
-      # version from its own input. This commit installs the newest release
-      # and survives an outage of the release storage, and it cannot move;
-      # the line moves to the first tag after v0.5.2 that has it.
-      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@c1d9f24218f79cbac29a72cd1bf0770378ee13bc
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: chore is the newest release, and not older than this call names
         if: inputs.chore-version != 'latest'
         env:
@@ -653,12 +653,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      # PINNED TO A COMMIT, because the release that carries this installer
-      # (#597) is not cut yet: every tag up to v0.5.2 still takes a chore
-      # version from its own input. This commit installs the newest release
-      # and survives an outage of the release storage, and it cannot move;
-      # the line moves to the first tag after v0.5.2 that has it.
-      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@c1d9f24218f79cbac29a72cd1bf0770378ee13bc
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: chore is the newest release, and not older than this call names
         if: inputs.chore-version != 'latest'
         env:
@@ -723,12 +723,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      # PINNED TO A COMMIT, because the release that carries this installer
-      # (#597) is not cut yet: every tag up to v0.5.2 still takes a chore
-      # version from its own input. This commit installs the newest release
-      # and survives an outage of the release storage, and it cannot move;
-      # the line moves to the first tag after v0.5.2 that has it.
-      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@c1d9f24218f79cbac29a72cd1bf0770378ee13bc
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: chore is the newest release, and not older than this call names
         if: inputs.chore-version != 'latest'
         env:
