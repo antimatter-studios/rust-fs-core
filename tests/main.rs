@@ -22,6 +22,7 @@ mod composition_stacks;
 mod device_growth;
 mod device_node_size;
 mod doc_examples_are_checked;
+mod driver_job_workflow;
 mod error;
 mod family_scripts;
 mod ffi_slice;

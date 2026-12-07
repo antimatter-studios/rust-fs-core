@@ -1,0 +1,885 @@
+name: driver-job
+
+# ONE REUSABLE WORKFLOW RUNS A DRIVER'S CI JOBS.
+#
+# Every driver in this constellation (rust-fs-ext4, ntfs, xfs, btrfs, bcachefs,
+# erofs, exfat, squashfs, fat) has its own `ci.yml` with the same jobs copied
+# into it: unit, fixtures, test, test-arm64, guest-smoke, cli, plus a `changes`
+# classifier and a `ci-ok` aggregate. The copies drifted apart (the 2026-12-04
+# audit, section 2): four different ways to install the C toolchain, seven
+# copies of the chore installer, five implementations of the verdict, cargo
+# caches with and without `target/`, rust-toolchain steps in five shapes, and
+# `test:unit` repeated in the unit, test and test-arm64 jobs of five drivers.
+# A repair made in one driver reached no other. This is the one copy of a
+# driver's job, so a repair is made once.
+#
+# WHAT STAYS WITH THE CALLER, AND WHY THE PLATFORM REQUIRES IT.
+#
+# `concurrency`, `permissions`, the `changes` classifier and the `ci-ok`
+# aggregate stay in the caller's `ci.yml`. None of them can move here:
+#
+#   - `concurrency` is declared by the workflow that GitHub starts, which is the
+#     caller's; a called workflow cannot declare one, and the group is built from
+#     the caller's event and its `red:` title convention.
+#   - `permissions` are capped by the caller's for everything it calls, so any
+#     grant here could only narrow what the caller already decided. This file
+#     therefore asks for nothing beyond `contents: read`, and a job that needed
+#     more would be a job that belongs in the caller.
+#   - `changes` reads the caller's own paths with rust-fs-core's
+#     `scripts/code-changed.sh` and sets the `if:` of the caller's jobs, which
+#     are the jobs that call this file. A called workflow cannot skip the call
+#     that started it.
+#   - `ci-ok` needs EVERY job of the caller's run, including the gate jobs and
+#     the calls themselves. A called workflow never reports on its caller's run,
+#     so its own jobs cannot stand in for that aggregate.
+#
+# THE TWO PLATFORM LIMITS THIS SHAPE IS BUILT AROUND. GitHub may nest workflow
+# calls to FOUR levels, the caller counting as the first, and a single run may
+# hold TWENTY unique workflows. A caller that reaches this file from its `ci.yml`
+# is at level two, an action inside one of these jobs is level three, and a run
+# makes one call per job it has (nine at most) out of a handful of unique
+# workflows. `tests/driver_job_workflow.rs` reads both numbers out of this
+# header, so the shape cannot drift into a depth or a count GitHub refuses.
+#
+# ONE CALL IS ONE JOB. `job` names which of the caller's jobs to run, and the
+# caller makes one call per job: `unit`, `fixtures`, `images`, `oracle`,
+# `kernel`, `guest-smoke`, `cli`, `test-arm64` or `lint`. The jobs below are
+# the shapes those names select; each of them is skipped by every other call, so
+# a call runs exactly one. A name this file does not have is refused by `refuse`
+# rather than passing as a call whose jobs all skipped.
+#
+# THE RUNNER COMES FROM THE CALLER'S GATE. `runner` is the label the caller's
+# `<job>-gate` picked with `runner-gate pick`, and it stays in the caller
+# because `ci-ok` there needs the gate's result. Every job here runs on
+# `inputs.runner` and none names a runner of its own.
+#
+# THE REFS ARE THE CALLER'S PINS, CHECKED AND NOT RESTATED. `chore siblings`
+# checks rust-fs-core and fs-linux-test-harness out at the refs the caller's
+# chores.yml states, which is the one place a driver states them (exfat states
+# its core ref twice, in chores.yml and in its ci.yml, and the two disagreed).
+# So `core-ref` and `harness-ref` are the refs this call names, and the `test`
+# job fails when the checkout is not at one of them: a caller whose ci.yml and
+# chores.yml disagree finds out here instead of running a harness it did not
+# declare. Only the Windows leg clones core, because chore has no Windows build.
+#
+# WHAT EACH JOB DOES, because a driver's job does it today:
+#
+#   checkout, core's install-chore action (the newest release, which is what the
+#   action installs and why it takes no version), the C toolchain through core's
+#   `scripts/ci-ensure-packages.sh` (the four hand-written ways in the audit
+#   all mean `build-essential`), `chore siblings`, Rust from the caller's
+#   `rust-toolchain.toml`, the cargo cache, the caller's chore tasks, and the
+#   tier logs as an artifact. The output budget is in the tasks: every chore
+#   task runs rust-fs-core's `scripts/tier.sh`, which fails a passing tier that
+#   prints more than its measured budget.
+#
+# WHAT THE CALLER'S CACHE IS. Downloads only (`~/.cargo/registry` and
+# `~/.cargo/git`), never `target/`, which is the shape erofs, exfat and
+# squashfs have: restoring a whole `target/` wrote gigabytes per job on a 10 GiB
+# work volume (audit item 8, `tests/scripts/ci-cache-no-target.sh`). A driver
+# that needs `target/` cached back gets its own measurement in its own pull
+# request rather than a second shape here.
+#
+# A CALL IS REFUSED, NOT IGNORED. A caller that names a `job` this file does
+# not have, or an empty `tiers` where the job has no default, fails here: a job
+# that skips for a reason nobody sees reads exactly like one that passed.
+
+on:
+  workflow_call:
+    inputs:
+      job:
+        description: >-
+          Which of the caller's CI jobs to run: unit, fixtures, images, oracle,
+          kernel, guest-smoke, cli, test-arm64 or lint. One call runs one.
+        required: true
+        type: string
+      runner:
+        description: >-
+          The runner the caller's gate picked for this job. The gate stays in
+          the caller, because ci-ok there has to see its result.
+        required: true
+        type: string
+      core-ref:
+        description: >-
+          The rust-fs-core ref the caller's `chores.yml` pins (`FS_CORE_REF`),
+          as its `FS_CORE_URL` names it.
+        required: true
+        type: string
+      harness-ref:
+        description: >-
+          The fs-linux-test-harness ref the caller's `chores.yml` pins
+          (`LINUX_HARNESS_REF`). Empty for a caller with no harness.
+        required: false
+        type: string
+        default: ""
+      chore-version:
+        description: >-
+          The oldest chore the caller's `chores.yml` accepts. The jobs install
+          the newest release, so this is a floor: `latest`, the default, is none.
+        required: false
+        type: string
+        default: latest
+      guest-packages:
+        description: >-
+          Packages the runner needs beyond the C toolchain, space separated:
+          what the jobs shell out to on the host, like a fixture recipe's mkfs
+          or a JSON reader for a verdict. Empty by default, because a tool
+          that belongs in the guest is the caller's harness `[setup]` script,
+          and this file does not second-guess it.
+        required: false
+        type: string
+        default: ""
+      tiers:
+        description: >-
+          The caller's chore tasks to run in this job, space separated and in
+          order. Empty takes the job's own default, so the common call names
+          none. `test` has no default and must be told.
+        required: false
+        type: string
+        default: ""
+      third-implementation-command:
+        description: >-
+          The caller's cross-validation command (lwext4, a differential fuzz,
+          the platform's own fsck), run in the `oracle` job after its tiers.
+          Empty by default: a driver with nothing to cross-validate has none.
+        required: false
+        type: string
+        default: ""
+      third-implementation-budget:
+        description: >-
+          The measured output budget of `third-implementation-command`, LINES
+          and BYTES. The default is lwext4's measured row in rust-fs-ext4.
+        required: false
+        type: string
+        default: "85 6800"
+      kernel-tier:
+        description: >-
+          Whether the caller has a kernel tier at all. `false` is bcachefs: its
+          kernel module is out of tree, so there is no `test:kernel` task.
+        required: false
+        type: boolean
+        default: true
+      windows:
+        description: >-
+          Run the `cli` job's Windows leg against the .zip a release attaches
+          for that platform, instead of the Linux leg.
+        required: false
+        type: boolean
+        default: false
+      cli-test-command:
+        description: >-
+          The caller's CLI suite as a command, because a Windows leg has no
+          chore. The default is the suite every driver runs on Linux.
+        required: false
+        type: string
+        default: bash scripts/test-cli.sh
+      cli-test-budget:
+        description: >-
+          The measured output budget of `cli-test-command`, LINES and BYTES.
+          The default is rust-fs-erofs's measured row for its Windows leg.
+        required: false
+        type: string
+        default: "31 1100"
+
+# Read-only. These jobs read a checkout, run a suite and hand a log on; the
+# release's write grants belong to `release-cli.yml`, which attaches assets.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The privilege prefix core's `scripts/ci-ensure-packages.sh --via` takes: a
+  # gate runner is a user with passwordless sudo, and a caller that is already
+  # root passes an empty string. Every driver's ci.yml states this the same way.
+  CI_APT_WRAPPER: sudo
+
+jobs:
+  # REFUSED, NOT IGNORED. The names of the jobs below, and nothing else: a
+  # caller whose `job` is a typo, or a name this file used to have, fails the
+  # call here instead of passing it as a call whose nine jobs all skipped.
+  refuse:
+    name: refuse a call that names no job here
+    if: >-
+      !contains(fromJSON('["unit","fixtures","images","oracle","kernel",
+      "guest-smoke","cli","test-arm64","lint"]'), inputs.job)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 1
+    steps:
+      - name: Say what this file has
+        env:
+          JOB: ${{ inputs.job }}
+        run: |
+          echo "::error::$JOB is not a job driver-job.yml has; it runs unit," \
+               "fixtures, images, oracle, kernel, guest-smoke, cli, test-arm64" \
+               "and lint. One call runs one." >&2
+          exit 1
+
+  # `chore test:unit`: the tests that need no tool, no fixture and no VM, in
+  # the debug profile that traps an arithmetic overflow. `chore lint` is its own
+  # job below, because it ran in three jobs per run in five drivers (audit
+  # item 18) and it answers in seconds.
+  unit:
+    if: inputs.job == 'unit'
+    name: unit (no tools, no fixtures)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # One copy of the asset naming, in the newest release: a version input is
+      # a number every consumer wrote down and then forgot (chore#52).
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore is the newest release, and not older than this call names
+        if: inputs.chore-version != 'latest'
+        env:
+          FLOOR: ${{ inputs.chore-version }}
+        run: |
+          set -euo pipefail
+          have="$(chore --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          newest="$(printf '%s\n%s\n' "$have" "$FLOOR" | sort -V | tail -1)"
+          if [ "$newest" != "$have" ]; then
+            echo "::error::chore $have is older than $FLOOR, which this call names" >&2
+            exit 1
+          fi
+          echo "chore $have, at least $FLOOR"
+      - name: chore siblings
+        run: chore siblings
+      - name: The C toolchain
+        if: runner.os == 'Linux'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - name: The runner packages this call adds
+        if: inputs.guest-packages != ''
+        env:
+          PACKAGES: ${{ inputs.guest-packages }}
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
+      - name: The toolchain this repository pins
+        id: pin
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: ${{ steps.pin.outputs.toolchain }}
+          components: rustfmt, clippy
+      - name: Cache cargo's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      - name: The tiers this call names
+        id: tier
+        env:
+          TIERS: ${{ inputs.tiers }}
+        run: |
+          set -euo pipefail
+          for tier in ${TIERS:-test:unit}; do
+            chore "$tier"
+          done
+      # A quiet tier writes its detail to tmp/logs/<tier>.log and prints one
+      # verdict; without this the detail dies with the runner. `if: always()`
+      # because the run worth reading is the one that failed, but not before a
+      # tier ran: there is no log then, and this step's red would hide the
+      # real one (#306).
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  # `chore lint`: rustfmt and clippy, and rust-fs-core's static gate rules. It
+  # needs no fixture, no tool and no VM, so it is a job rather than a step in
+  # three of them.
+  lint:
+    if: inputs.job == 'lint'
+    name: lint (fmt, clippy, the gate's own rules)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore is the newest release, and not older than this call names
+        if: inputs.chore-version != 'latest'
+        env:
+          FLOOR: ${{ inputs.chore-version }}
+        run: |
+          set -euo pipefail
+          have="$(chore --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          newest="$(printf '%s\n%s\n' "$have" "$FLOOR" | sort -V | tail -1)"
+          if [ "$newest" != "$have" ]; then
+            echo "::error::chore $have is older than $FLOOR, which this call names" >&2
+            exit 1
+          fi
+          echo "chore $have, at least $FLOOR"
+      - name: chore siblings
+        run: chore siblings
+      - name: The C toolchain
+        if: runner.os == 'Linux'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - name: The runner packages this call adds
+        if: inputs.guest-packages != ''
+        env:
+          PACKAGES: ${{ inputs.guest-packages }}
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
+      - name: The toolchain this repository pins
+        id: pin
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: ${{ steps.pin.outputs.toolchain }}
+          components: rustfmt, clippy
+      - name: Cache cargo's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      - name: The tiers this call names
+        id: tier
+        env:
+          TIERS: ${{ inputs.tiers }}
+        run: |
+          set -euo pipefail
+          for tier in ${TIERS:-lint}; do
+            chore "$tier"
+          done
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  # `chore fixtures`: the images the other jobs read, made by the real kernel
+  # and mkfs inside the harness VM under KVM on x86_64, and handed on as an
+  # artifact. They are disk images, the same bytes for every architecture.
+  fixtures:
+    if: inputs.job == 'fixtures'
+    name: fixtures (harness VM, x86_64 KVM)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore is the newest release, and not older than this call names
+        if: inputs.chore-version != 'latest'
+        env:
+          FLOOR: ${{ inputs.chore-version }}
+        run: |
+          set -euo pipefail
+          have="$(chore --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          newest="$(printf '%s\n%s\n' "$have" "$FLOOR" | sort -V | tail -1)"
+          if [ "$newest" != "$have" ]; then
+            echo "::error::chore $have is older than $FLOOR, which this call names" >&2
+            exit 1
+          fi
+          echo "chore $have, at least $FLOOR"
+      - name: chore siblings
+        run: chore siblings
+      - name: The C toolchain
+        if: runner.os == 'Linux'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - name: The runner packages this call adds
+        if: inputs.guest-packages != ''
+        env:
+          PACKAGES: ${{ inputs.guest-packages }}
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
+      - name: The toolchain this repository pins
+        id: pin
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: ${{ steps.pin.outputs.toolchain }}
+      - name: Cache cargo's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a non-UTF-8
+      # xattr name (fs-linux-test-harness #274). `@latest` rather than a tag,
+      # because the tag must follow the harness ref this call names and a
+      # `uses:` cannot name an input; the action installs one fixed version.
+      - name: Upstream virtiofsd 1.14.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: The tiers this call names
+        id: tier
+        env:
+          TIERS: ${{ inputs.tiers }}
+        run: |
+          set -euo pipefail
+          for tier in ${TIERS:-fixtures}; do
+            chore "$tier"
+          done
+      # Sparse, because a fixture is a mostly-empty disk image: packed dense,
+      # one driver's set is gigabytes of zeros in an artifact store.
+      - name: Pack the fixtures with their sparse extents
+        if: always() && steps.tier.outcome != 'skipped'
+        run: tar --sparse -czf "$RUNNER_TEMP/fixtures.tar.gz" test-disks/*.img
+      - name: Keep the fixtures for the jobs that read them
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fixtures
+          path: ${{ runner.temp }}/fixtures.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  # THE TIERS THAT READ THE FIXTURES, ONE JOB FOR THE FOUR SHAPES THEY COME IN.
+  # `images` reads a fixture and needs no VM. `oracle` and `kernel` boot the
+  # guest, where the tools and the real kernel live, and they are the only two
+  # that install the VM host. `test-arm64` is the one architecture that has no
+  # KVM on GitHub's runners, so it runs the tiers that need none.
+  #
+  # The tiers are the caller's, named in `tiers`: the drivers' task names are
+  # not the same everywhere (ntfs has `test:suite` where the others have
+  # `test:oracle`), and a name this file invented would be a vocabulary none
+  # of them reads. `third-implementation-command` runs after them in the
+  # `oracle` shape, where the guest is already up and the tool is staged.
+  test:
+    if: >-
+      inputs.job == 'images' || inputs.job == 'oracle' ||
+      inputs.job == 'kernel' || inputs.job == 'test-arm64'
+    name: test (the fixtures, and the guest where the shape needs it)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore is the newest release, and not older than this call names
+        if: inputs.chore-version != 'latest'
+        env:
+          FLOOR: ${{ inputs.chore-version }}
+        run: |
+          set -euo pipefail
+          have="$(chore --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          newest="$(printf '%s\n%s\n' "$have" "$FLOOR" | sort -V | tail -1)"
+          if [ "$newest" != "$have" ]; then
+            echo "::error::chore $have is older than $FLOOR, which this call names" >&2
+            exit 1
+          fi
+          echo "chore $have, at least $FLOOR"
+      - name: chore siblings
+        run: chore siblings
+      # THE REFS THIS CALL NAMES ARE THE REFS THAT WERE CHECKED OUT. `chore
+      # siblings` reads them from the caller's chores.yml, which is the one place
+      # a driver states them; a caller whose ci.yml names another ref here would
+      # otherwise run a kernel, a virtiofsd and an mkfs it did not declare, and
+      # the pins would disagree in the one job that boots the guest.
+      - name: The siblings are the refs this call names
+        env:
+          CORE: ${{ inputs.core-ref }}
+          HARNESS: ${{ inputs.harness-ref }}
+        run: |
+          set -euo pipefail
+          check() {
+            name="$1"; ref="$2"
+            [ -n "$ref" ] || return 0
+            have="$(git -C "../$name" rev-parse HEAD)"
+            want="$(git -C "../$name" rev-parse --verify --quiet "refs/tags/$ref^{commit}" ||
+              git -C "../$name" rev-parse --verify --quiet "refs/heads/$ref^{commit}" ||
+              git -C "../$name" rev-parse --verify --quiet "$ref^{commit}")" ||
+              { echo "::error::../$name has no $ref to compare against" >&2; exit 1; }
+            # At or ahead of the pin, which is the rule chore siblings itself
+            # keeps: a checkout never rewinds a newer one.
+            git -C "../$name" merge-base --is-ancestor "$want" "$have" ||
+              { echo "::error::../$name is at ${have:0:12}, behind $ref (${want:0:12}): " \
+                     "chores.yml and ci.yml disagree" >&2; exit 1; }
+            echo "../$name is at $ref (${have:0:12})"
+          }
+          check rust-fs-core "$CORE"
+          check fs-linux-test-harness "$HARNESS"
+      - name: The C toolchain
+        if: runner.os == 'Linux'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - name: The runner packages this call adds
+        if: inputs.guest-packages != ''
+        env:
+          PACKAGES: ${{ inputs.guest-packages }}
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
+      - name: The toolchain this repository pins
+        id: pin
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: ${{ steps.pin.outputs.toolchain }}
+      - name: Cache cargo's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      - name: The fixtures the fixtures job made
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fixtures
+          path: ${{ runner.temp }}
+      - name: Unpack the sparse fixtures
+        run: |
+          tar -xzf "$RUNNER_TEMP/fixtures.tar.gz"
+          rm -- "$RUNNER_TEMP/fixtures.tar.gz"
+      # The two shapes that boot the guest, and no other: `images` and
+      # `test-arm64` read the same images on a runner with no KVM.
+      - name: Upstream virtiofsd 1.14.0
+        if: inputs.job == 'oracle' || inputs.job == 'kernel'
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
+      - name: KVM, QEMU and Vagrant
+        if: inputs.job == 'oracle' || inputs.job == 'kernel'
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Restore the Vagrant box
+        if: inputs.job == 'oracle' || inputs.job == 'kernel'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: The tiers this call names
+        id: tier
+        env:
+          TIERS: ${{ inputs.tiers }}
+        run: |
+          set -euo pipefail
+          [ -n "$TIERS" ] || {
+            echo "::error::the test job runs the caller's own tiers, and this call names none" >&2
+            exit 1
+          }
+          for tier in $TIERS; do
+            chore "$tier"
+          done
+      # THE THIRD IMPLEMENTATION, IN THE JOB THAT ALREADY HAS THE GUEST UP.
+      # lwext4, a differential fuzz, the platform's own fsck: what a driver
+      # cross-validates against, and the only step here that no chore task
+      # names. It runs through core's tier wrapper, so its output is budgeted
+      # like every other tier rather than printed.
+      - name: The third implementation this call names
+        if: inputs.job == 'oracle' && inputs.third-implementation-command != ''
+        env:
+          COMMAND: ${{ inputs.third-implementation-command }}
+          BUDGET: ${{ inputs.third-implementation-budget }}
+        run: |
+          set -euo pipefail
+          read -r lines bytes <<< "$BUDGET"
+          bash ../rust-fs-core/scripts/tier.sh third third "$lines" "$bytes" -- bash -c "$COMMAND"
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  # THE KERNEL TIER IS A SHAPE OF ITS OWN ONLY SO IT CAN BE REFUSED. `kernel`
+  # runs the `test` job above; this job exists to fail a call that names it on a
+  # driver that has no kernel tier (bcachefs's module is out of tree), rather
+  # than skipping a task that does not exist and reading as a pass.
+  refuse-kernel:
+    if: inputs.job == 'kernel' && !inputs.kernel-tier
+    name: refuse a kernel tier this caller does not have
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 1
+    steps:
+      - name: Say why
+        run: |
+          echo "::error::this call names the kernel tier and kernel-tier is" \
+               "false: this driver has no test:kernel. Do not call it." >&2
+          exit 1
+
+  # `chore guest-smoke`: the guest boots and this repository's guest tooling
+  # answers. The whole suite is NOT compiled and run in the guest: every test it
+  # would run already runs in the jobs above, so a second in-guest run repeated
+  # them. This one job is what notices the in-guest path itself rotting.
+  guest-smoke:
+    if: inputs.job == 'guest-smoke'
+    name: guest smoke (the guest boots and its tooling answers)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore is the newest release, and not older than this call names
+        if: inputs.chore-version != 'latest'
+        env:
+          FLOOR: ${{ inputs.chore-version }}
+        run: |
+          set -euo pipefail
+          have="$(chore --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          newest="$(printf '%s\n%s\n' "$have" "$FLOOR" | sort -V | tail -1)"
+          if [ "$newest" != "$have" ]; then
+            echo "::error::chore $have is older than $FLOOR, which this call names" >&2
+            exit 1
+          fi
+          echo "chore $have, at least $FLOOR"
+      - name: chore siblings
+        run: chore siblings
+      - name: The runner packages this call adds
+        if: inputs.guest-packages != ''
+        env:
+          PACKAGES: ${{ inputs.guest-packages }}
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
+      - name: Upstream virtiofsd 1.14.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Restore the Vagrant box
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: The tiers this call names
+        id: tier
+        env:
+          TIERS: ${{ inputs.tiers }}
+        run: |
+          set -euo pipefail
+          for tier in ${TIERS:-guest-smoke}; do
+            chore "$tier"
+          done
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  # `chore cli:install` then `chore test:cli`: the tools built in release
+  # mode, staged under every name first on PATH, and tested AS INSTALLED. No VM:
+  # what the tools' output means is judged in the oracle and kernel tiers.
+  #
+  # The release tarball is not packaged here. `release-cli.yml` is the one place
+  # that packages it for a release, and it checks the layout there; a second
+  # packaging here would be a second place for the names to disagree.
+  cli:
+    if: inputs.job == 'cli' && !inputs.windows
+    name: cli (the installed tools, on PATH)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore is the newest release, and not older than this call names
+        if: inputs.chore-version != 'latest'
+        env:
+          FLOOR: ${{ inputs.chore-version }}
+        run: |
+          set -euo pipefail
+          have="$(chore --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          newest="$(printf '%s\n%s\n' "$have" "$FLOOR" | sort -V | tail -1)"
+          if [ "$newest" != "$have" ]; then
+            echo "::error::chore $have is older than $FLOOR, which this call names" >&2
+            exit 1
+          fi
+          echo "chore $have, at least $FLOOR"
+      - name: chore siblings
+        run: chore siblings
+      - name: The C toolchain
+        if: runner.os == 'Linux'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - name: The runner packages this call adds
+        if: inputs.guest-packages != ''
+        env:
+          PACKAGES: ${{ inputs.guest-packages }}
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
+      - name: The toolchain this repository pins
+        id: pin
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: ${{ steps.pin.outputs.toolchain }}
+      - name: Cache cargo's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      - name: The tiers this call names
+        id: tier
+        env:
+          TIERS: ${{ inputs.tiers }}
+        run: |
+          set -euo pipefail
+          for tier in ${TIERS:-cli:install test:cli}; do
+            chore "$tier"
+          done
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  # THE WINDOWS LEG, AND WHY IT LOOKS DIFFERENT. chore publishes no Windows
+  # build, so nothing here installs it: the sibling it would have checked out is
+  # cloned at `core-ref`, the suite is the caller's command rather than a chore
+  # task, and the tools are tested from the .zip a release attaches, unpacked as
+  # a Windows user unpacks it (#185). The library is linked statically, because
+  # a binary that imports VCRUNTIME140.dll passes on a runner that has it and
+  # fails to start on a clean Windows install (#411).
+  cli-windows:
+    if: inputs.job == 'cli' && inputs.windows
+    name: cli (Windows, the release zip's tools on PATH)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Git Bash rewrites any argument that starts with / into a Windows path.
+      # The suite hands the tools Windows-form paths itself (tests/cli/lib.sh),
+      # so the rewriting is off for it alone; a native symlink needs the option
+      # here, or `ln -s` copies the file.
+      MSYS: winsymlinks:nativestrict
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The ref the caller pins, cloned rather than installed: the scripts below
+      # are core's, run in place from the sibling, and this leg has no chore to
+      # check it out from the caller's chores.yml.
+      - name: The rust-fs-core sibling, at the ref this call names
+        env:
+          CORE_REF: ${{ inputs.core-ref }}
+        run: |
+          git clone --quiet --depth 1 --branch "$CORE_REF" \
+            https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+          echo "rust-fs-core at $CORE_REF ($(git -C ../rust-fs-core rev-parse --short HEAD))"
+      - name: The toolchain this repository pins
+        id: pin
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: ${{ steps.pin.outputs.toolchain }}
+      - name: Cache cargo's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      - name: Build the tools, statically as the release does
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --locked --release --features cli --bin "${GITHUB_REPOSITORY##*/}" --quiet
+      # The release zip for this platform, packaged by core's package-cli.sh and
+      # its layout checked there: what is tested below is the asset a release
+      # attaches, not a build this job made for itself.
+      - name: The release zip, packaged and its layout checked
+        id: pack
+        env:
+          ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          case "$ARCH" in
+            X64) label=windows-x86_64 ;;
+            ARM64) label=windows-arm64 ;;
+            *) echo "::error::no release zip for $ARCH" >&2; exit 1 ;;
+          esac
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          mkdir -p tmp/package
+          cd tmp/package
+          zip="$(bash ../../../rust-fs-core/scripts/package-cli.sh "$version" "$label" | tail -1)"
+          echo "zip=tmp/package/$zip" >> "$GITHUB_OUTPUT"
+      - name: Unpacked as a Windows user would, first on PATH
+        shell: pwsh
+        env:
+          ZIP: ${{ steps.pack.outputs.zip }}
+        run: |
+          $prefix = Join-Path $PWD 'tmp\cli-windows'
+          Expand-Archive -Path $env:ZIP -DestinationPath $prefix -Force
+          Join-Path $prefix 'bin' |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: The tiers this call names
+        id: tier
+        env:
+          COMMAND: ${{ inputs.cli-test-command }}
+          BUDGET: ${{ inputs.cli-test-budget }}
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          set -euo pipefail
+          read -r lines bytes <<< "$BUDGET"
+          bash ../rust-fs-core/scripts/tier.sh test:cli cli "$lines" "$bytes" -- bash -c "$COMMAND"
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
