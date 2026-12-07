@@ -443,9 +443,28 @@ runs it against the calling repository:
   `tests/package_cli.rs` is the one test of the one script. It needs cargo
   and python3, and every list in it is compared in the C locale.
 
+- `scripts/core.sh siblings NAME URL REF...`, run by a driver's `chore
+  siblings` task, checks each path sibling out at its pinned ref, and
+  `--path NAME` says where that checkout is without naming a ref or
+  touching anything. A worktree gets its own, at `.siblings/NAME` inside
+  it -- which the repository must ignore, and the script refuses to make
+  one it does not -- while the main checkout keeps the one copy at
+  `../NAME` that a developer's path and a cargo path dependency name. A
+  shared checkout was moved by whoever was working on core (rust-fs-erofs
+  found rust-fs-core on `keep/test-support-file-volume` instead of the
+  pinned scripts ref, and one integration test failed while the branch was
+  fine). The pin is a floor: a checkout at or ahead is left on whatever
+  branch it is, a worktree's own is moved to the pin when it is behind,
+  the shared one only by fast-forwarding a main, and a dirty checkout is
+  never moved. `tests/scripts/test-siblings.sh` drives all of it. The
+  caller's task checks `../rust-fs-core` out when it is missing, because
+  this file lives in the checkout it is about.
+
 - `scripts/core.sh stage-siblings SHARE SIBLING... [-- COMMAND...]`, run on
-  the host by a driver's `test:vm`, puts each path sibling checked out at
-  `../SIBLING` on the VM share at `SHARE/siblings/SIBLING`, from its HEAD
+  the host by a driver's `test:vm`, puts each path sibling staged from its
+  own checkout -- `scripts/core.sh siblings` says where, and a repository
+  that has not adopted that yet still has `../SIBLING` -- on the VM share
+  at `SHARE/siblings/SIBLING`, from its HEAD
   through `git archive`, replacing what was staged before; then runs
   COMMAND (the harness's `vm.sh guest-test`) with chore's `CLI_ARGS`
   appended, less the tier wrapper's `--verbose`/`-v`. It has to be a host

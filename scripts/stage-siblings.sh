@@ -77,10 +77,18 @@ fi
 # harness that is not up, and an empty one would stage into /siblings.
 [ -d "$SHARE" ] || die "the share $SHARE is not a directory."
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for sibling in "${siblings[@]}"; do
-    source="$CALLER/../$sibling"
+    # Where the caller's `chore siblings` put it: inside the worktree, or
+    # beside the main tree. scripts/siblings.sh is where that rule is
+    # spelled, so this asks it rather than guessing ../SIBLING.
+    source="$(FS_CORE_CALLER="$CALLER" bash "$HERE/siblings.sh" --path "$sibling" 2>/dev/null || true)"
+    [ -n "$source" ] || source="$CALLER/../$sibling"
+    # A repository that has not adopted the per-worktree checkout yet has
+    # only ../SIBLING, and its `chore siblings` task is what moves that.
+    [ -e "$source/.git" ] || source="$CALLER/../$sibling"
     [ -e "$source/.git" ] ||
-        die "../$sibling is not checked out beside $CALLER -- run 'chore siblings'."
+        die "$sibling is not checked out at $source -- run 'chore siblings'."
     git -C "$source" rev-parse --verify --quiet HEAD >/dev/null ||
         die "../$sibling has no commit to stage."
     dest="$SHARE/siblings/$sibling"
