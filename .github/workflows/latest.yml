@@ -1,0 +1,24 @@
+# A release moves `latest` by itself: `install-chore@latest` follows the
+# newest stable vX.Y.Z, never a branch push, a candidate, or an older hotfix.
+name: latest
+
+on: {push: {tags: ['v*']}, workflow_dispatch:}
+permissions: {contents: read}
+jobs:
+  latest:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: {fetch-depth: 0, persist-credentials: false}
+      - env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          stable='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          newest="$(git tag -l 'v*' | grep -Ex "$stable" | sort -V | tail -1)"
+          [ "$GITHUB_REF_NAME" = "$newest" ] ||
+            { echo "latest: $GITHUB_REF_NAME is not the newest stable release" >&2; exit 1; }
+          gh auth setup-git
+          git tag -f latest "$GITHUB_SHA"
+          git push --force origin refs/tags/latest ||
+            { git push origin :refs/tags/latest && git push origin refs/tags/latest; }
