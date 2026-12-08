@@ -2,7 +2,10 @@
 # newest stable vX.Y.Z, never a branch push, a candidate, or an older hotfix.
 name: latest
 
-on: {push: {tags: ['v*']}, workflow_dispatch:}
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
 permissions: {contents: read}
 jobs:
   latest:
