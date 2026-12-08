@@ -160,6 +160,10 @@ fn each_family_script_states_its_contract() {
         "rust-fs-core-crate-is-on-crates-io 1"
     );
     assert_eq!(version_of("siblings.sh"), "rust-fs-core-siblings 1");
+    assert_eq!(
+        version_of("stray-siblings.sh"),
+        "rust-fs-core-stray-siblings 1"
+    );
 }
 
 /// `ci-gate` runs in place like the others. Its behaviour against
@@ -377,6 +381,7 @@ fn the_package_ships_every_family_script() {
         "release-gate.sh",
         "crate-is-on-crates-io.sh",
         "siblings.sh",
+        "stray-siblings.sh",
     ] {
         assert!(
             Path::new(&repo().join("scripts").join(script)).is_file(),
