@@ -29,6 +29,15 @@
 //! It has a second half for the same reason `tests/scripts/test-ci-gate.sh`
 //! has one: a gate that cannot fail is indistinguishable from no gate, so each
 //! rule is driven again against a copy this file breaks itself.
+//!
+//! Five shapes are checked as shapes rather than as prose, because the squashfs
+//! pilot (rust-fs-squashfs#292) could convert one job of eight until this file
+//! had them: `fixtures: false` for a driver that makes its images where it
+//! reads them, `guest-smoke-command` for a script no chore task names,
+//! `cli-path-command` for the handoff between installing the CLI and testing
+//! it, and the `semver` shape every driver has. Each is reachable only through
+//! its own input, and each has a mutation below that proves the check is not
+//! satisfied by a comment.
 
 use saphyr::{LoadableYamlNode, Yaml};
 use std::collections::BTreeSet;
@@ -40,7 +49,7 @@ const WORKFLOW: &str = ".github/workflows/driver-job.yml";
 /// names a label of its own is the caller's decision taken back.
 const RUNNER: &str = "${{ inputs.runner }}";
 
-/// The nine jobs a call may name, which is exactly what `refuse` refuses
+/// The ten jobs a call may name, which is exactly what `refuse` refuses
 /// anything else from.
 const JOBS: &[&str] = &[
     "unit",
@@ -51,12 +60,13 @@ const JOBS: &[&str] = &[
     "guest-smoke",
     "cli",
     "test-arm64",
+    "semver",
     "lint",
 ];
 
 /// The jobs that decide whether a call is allowed and run no tier: they are
 /// not selected by a name of their own.
-const REFUSALS: &[&str] = &["refuse", "refuse-kernel"];
+const REFUSALS: &[&str] = &["refuse", "refuse-kernel", "refuse-fixtures"];
 
 /// The four things the caller keeps, because GitHub requires them there and
 /// this file cannot do them for it.
@@ -70,18 +80,25 @@ const LIMITS: &[&str] = &["FOUR levels", "TWENTY unique workflows"];
 const REQUIRED: &[&str] = &["job", "runner", "core-ref"];
 
 /// The inputs whose default makes the common call short: the newest chore, no
-/// guest package of its own, the job's own tiers, no third implementation,
-/// and no harness.
+/// guest package of its own, the job's own tiers, no third implementation, no
+/// harness, and no handoff of a shape the caller did not need.
 const SHORT: &[(&str, &str)] = &[
     ("chore-version", "latest"),
     ("guest-packages", ""),
     ("tiers", ""),
     ("third-implementation-command", ""),
     ("harness-ref", ""),
+    ("guest-smoke-command", ""),
+    ("cli-path-command", ""),
 ];
 
-/// The two switches, and the state the common call leaves them in.
-const SWITCHES: &[(&str, bool)] = &[("kernel-tier", true), ("windows", false)];
+/// The three switches, and the state the common call leaves them in: a caller
+/// with a fixtures job, a kernel tier, and no Windows leg.
+const SWITCHES: &[(&str, bool)] = &[
+    ("kernel-tier", true),
+    ("windows", false),
+    ("fixtures", true),
+];
 
 fn load(yaml: &str) -> Yaml<'_> {
     let mut docs = Yaml::load_from_str(yaml).expect("the workflow parses as YAML");
@@ -162,6 +179,268 @@ fn scripts(job: &Yaml<'_>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A job by name, from the workflow document.
+fn job<'a, 'input>(doc: &'a Yaml<'input>, name: &str) -> Option<&'a Yaml<'input>> {
+    doc.as_mapping_get("jobs")?.as_mapping_get(name)
+}
+
+/// A named step of a job.
+fn step<'a, 'input>(job: &'a Yaml<'input>, name: &str) -> Option<&'a Yaml<'input>> {
+    job.as_mapping_get("steps")?
+        .as_sequence()?
+        .iter()
+        .find(|step| step.as_mapping_get("name").and_then(Yaml::as_str) == Some(name))
+}
+
+/// The `if:` of a job or a step, or `""` when it has none.
+fn when<'a, 'input>(node: &'a Yaml<'input>) -> &'a str {
+    node.as_mapping_get("if")
+        .and_then(Yaml::as_str)
+        .unwrap_or("")
+}
+
+/// The `run:` script of a step, or `""` when it has none.
+fn script<'a, 'input>(step: &'a Yaml<'input>) -> &'a str {
+    step.as_mapping_get("run")
+        .and_then(Yaml::as_str)
+        .unwrap_or("")
+}
+
+/// One step's `env.<name>`, or `None`.
+fn env<'a, 'input>(step: &'a Yaml<'input>, name: &str) -> Option<&'a str> {
+    step.as_mapping_get("env")?
+        .as_mapping_get(name)
+        .and_then(Yaml::as_str)
+}
+
+/// The four shapes the squashfs pilot found missing
+/// (rust-fs-squashfs#292), each reachable only through the input that names
+/// it. A job that downloads a fixture artifact the caller never made fails
+/// before its first test, a job that runs a tier where the caller has a script
+/// fails at the task lookup, and a CLI suite run before its tools are on PATH
+/// passes having tested something else -- none of which this file would
+/// otherwise notice until a driver's next pull request found it.
+fn shape_gaps(yaml: &str) -> Vec<String> {
+    let doc = load(yaml);
+    let mut gaps = Vec::new();
+
+    // `fixtures: false`: no download, no unpack, no `chore fixtures`, and a
+    // call that names the job anyway is refused rather than passing empty.
+    match job(&doc, "fixtures") {
+        None => gaps.push("there is no fixtures job to run or refuse".to_owned()),
+        Some(fixtures) => {
+            if !when(fixtures).contains("inputs.fixtures") {
+                gaps.push(
+                    "the fixtures job runs `chore fixtures` for a caller that has none: \
+                     it is not gated on `inputs.fixtures`"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    match job(&doc, "refuse-fixtures") {
+        None => gaps.push(
+            "a call that names the fixtures job on a caller with `fixtures: false` is not refused"
+                .to_owned(),
+        ),
+        Some(refusal) => {
+            let condition = when(refusal);
+            if !condition.contains("inputs.job == 'fixtures'")
+                || !condition.contains("!inputs.fixtures")
+            {
+                gaps.push(
+                    "the fixtures refusal is not \
+                     `inputs.job == 'fixtures' && !inputs.fixtures`"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    let test = job(&doc, "test");
+    match test.and_then(|test| step(test, "The fixtures the fixtures job made")) {
+        None => gaps.push("the test job has no fixture download to gate".to_owned()),
+        Some(download) => {
+            if !when(download).contains("inputs.fixtures") {
+                gaps.push(
+                    "the test job downloads the fixtures whatever `fixtures` says".to_owned(),
+                );
+            }
+        }
+    }
+    match test.and_then(|test| step(test, "Unpack the sparse fixtures")) {
+        None => gaps.push("the test job has no fixture unpack to gate".to_owned()),
+        Some(unpack) => {
+            if !when(unpack).contains("inputs.fixtures") {
+                gaps.push("the test job unpacks the fixtures whatever `fixtures` says".to_owned());
+            }
+        }
+    }
+
+    // `guest-smoke-command`: the tier runs only when the input is empty, and
+    // the command only when it is set.
+    match job(&doc, "guest-smoke") {
+        None => gaps.push("there is no guest-smoke job to shape".to_owned()),
+        Some(guest) => {
+            match step(guest, "The tiers this call names") {
+                None => gaps.push("the guest-smoke job has no tier step".to_owned()),
+                Some(tiers) => {
+                    if !when(tiers).contains("inputs.guest-smoke-command == ''") {
+                        gaps.push(
+                            "the guest-smoke job runs a chore tier even when this call names a \
+                             command"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            match step(guest, "The guest-smoke command this call names") {
+                None => gaps.push(
+                    "the guest-smoke job has no command step for `guest-smoke-command`".to_owned(),
+                ),
+                Some(command) => {
+                    if !when(command).contains("inputs.guest-smoke-command != ''") {
+                        gaps.push(
+                            "the guest-smoke job runs the command of a call that named none"
+                                .to_owned(),
+                        );
+                    }
+                    if env(command, "COMMAND") != Some("${{ inputs.guest-smoke-command }}") {
+                        gaps.push(
+                            "the guest-smoke command does not come from `inputs.\
+                             guest-smoke-command` through env"
+                                .to_owned(),
+                        );
+                    }
+                    if !script(command).contains("bash -c \"$COMMAND\"") {
+                        gaps.push(
+                            "the guest-smoke command step runs something other than the command \
+                             this call names"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            match step(guest, "Keep the tier logs") {
+                None => gaps.push("the guest-smoke job keeps no tier log".to_owned()),
+                Some(logs) => {
+                    if !when(logs).contains("steps.smoke") {
+                        gaps.push(
+                            "the guest-smoke job drops the command's log, which is the only \
+                             record of a failure"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // `cli-path-command`: the handoff sits between the tiers that install and
+    // the last one, which tests the tools as installed.
+    match job(&doc, "cli") {
+        None => gaps.push("there is no cli job to shape".to_owned()),
+        Some(cli) => match step(cli, "The tiers this call names") {
+            None => gaps.push("the cli job has no tier step".to_owned()),
+            Some(tiers) => {
+                if env(tiers, "COMMAND") != Some("${{ inputs.cli-path-command }}") {
+                    gaps.push(
+                        "the cli job does not take its handoff from `inputs.cli-path-command`"
+                            .to_owned(),
+                    );
+                }
+                let script = script(tiers);
+                if !script.contains("[ -z \"$COMMAND\" ]") {
+                    gaps.push(
+                        "the cli job's PATH handoff is not behind `cli-path-command` being set"
+                            .to_owned(),
+                    );
+                }
+                let handoff = script.find(">> \"$GITHUB_PATH\"");
+                let last = script.rfind("chore \"${tiers[${#tiers[@]}-1]}\"");
+                match (handoff, last) {
+                    (None, _) => gaps.push(
+                        "the cli job never puts the staged tools' directory on PATH".to_owned(),
+                    ),
+                    (Some(_), None) => gaps.push(
+                        "the cli job has no tier after the PATH handoff to test the tools it \
+                         staged"
+                            .to_owned(),
+                    ),
+                    (Some(handoff), Some(last)) if handoff > last => gaps.push(
+                        "the cli job's PATH handoff runs after the tier that tests the tools"
+                            .to_owned(),
+                    ),
+                    _ => {}
+                }
+            }
+        },
+    }
+
+    // `semver`: the tier and the failure tail every driver's job uses.
+    match job(&doc, "semver") {
+        None => gaps.push("there is no semver shape".to_owned()),
+        Some(semver) => {
+            if when(semver) != "inputs.job == 'semver'" {
+                gaps.push("the semver shape is not selected by `job: semver` alone".to_owned());
+            }
+            let job_env = |name: &str| {
+                semver
+                    .as_mapping_get("env")
+                    .and_then(|env| env.as_mapping_get(name))
+                    .and_then(Yaml::as_str)
+            };
+            if job_env("CARGO_SEMVER_CHECKS_VERSION") != Some("0.50.0") {
+                gaps.push(
+                    "the semver shape does not pin the cargo-semver-checks version the drivers \
+                     use"
+                    .to_owned(),
+                );
+            }
+            if job_env("OUTPUT_BUDGET_FAIL_TAIL") != Some("200") {
+                gaps.push(
+                    "the semver shape hides which items broke, where the drivers print the tail"
+                        .to_owned(),
+                );
+            }
+            let installs = semver
+                .as_mapping_get("steps")
+                .and_then(Yaml::as_sequence)
+                .map(|steps| {
+                    steps.iter().any(|step| {
+                        step.as_mapping_get("uses")
+                            .and_then(Yaml::as_str)
+                            .unwrap_or("")
+                            .starts_with("taiki-e/install-action")
+                            && step
+                                .as_mapping_get("with")
+                                .and_then(|with| with.as_mapping_get("tool"))
+                                .and_then(Yaml::as_str)
+                                .unwrap_or("")
+                                .starts_with("cargo-semver-checks@")
+                    })
+                })
+                .unwrap_or(false);
+            if !installs {
+                gaps.push("the semver shape never installs cargo-semver-checks".to_owned());
+            }
+            match step(semver, "The tiers this call names") {
+                None => gaps.push("the semver shape has no tier step".to_owned()),
+                Some(tiers) => {
+                    if !script(tiers).contains("${TIERS:-check:semver}") {
+                        gaps.push(
+                            "the semver shape does not run the `check:semver` tier that carries \
+                             the drivers' budget"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    gaps
 }
 
 /// Every grant in `permissions` that is `write`, by name. `write-all` grants
@@ -324,7 +603,7 @@ fn gaps(yaml: &str) -> Vec<String> {
         }
     }
 
-    // The nine job names a call may use, and nothing else: `refuse` fails a
+    // The ten job names a call may use, and nothing else: `refuse` fails a
     // call that names another name, so a typo is refused rather than passing
     // as a call whose every job skipped.
     let listed: BTreeSet<String> = jobs_node
@@ -346,7 +625,7 @@ fn gaps(yaml: &str) -> Vec<String> {
     let want_jobs: BTreeSet<String> = JOBS.iter().map(|job| (*job).to_owned()).collect();
     if listed != want_jobs {
         gaps.push(format!(
-            "refuse names {listed:?}, not the nine jobs {want_jobs:?}"
+            "refuse names {listed:?}, not the ten jobs {want_jobs:?}"
         ));
     }
 
@@ -397,6 +676,7 @@ fn gaps(yaml: &str) -> Vec<String> {
         }
     }
 
+    gaps.extend(shape_gaps(yaml));
     gaps
 }
 
@@ -405,7 +685,7 @@ fn one_reusable_workflow_runs_a_drivers_ci_jobs() {
     let gaps = gaps(&workflow());
     assert!(
         gaps.is_empty(),
-        "{WORKFLOW} must be callable only, run one of nine jobs on the \
+        "{WORKFLOW} must be callable only, run one of ten jobs on the \
          runner its caller picked, answer every input it declares, and state \
          what the caller keeps: {gaps:#?}"
     );
@@ -497,10 +777,10 @@ fn the_reader_discriminates() {
         ),
         "holds id-token: write",
     );
-    // A name dropped from the nine, and one added that no job answers.
+    // A name dropped from the ten, and one added that no job answers.
     expect(
-        good.replace("\"test-arm64\",\"lint\"", "\"lint\""),
-        "not the nine jobs",
+        good.replace("\"semver\",\"lint\"", "\"lint\""),
+        "not the ten jobs",
     );
     // A platform limit or a caller responsibility left out of the header.
     expect(
@@ -514,5 +794,100 @@ fn the_reader_discriminates() {
     expect(
         good.replace("`ci-ok`", "verdict"),
         "the header does not say the caller keeps ci-ok",
+    );
+
+    // THE FOUR SHAPES THE PILOT COULD NOT USE, each broken on its own.
+    //
+    // A caller with no fixtures job: the download and the unpack would name an
+    // artifact nobody made.
+    expect(
+        good.replacen(
+            "      - name: The fixtures the fixtures job made\n        if: inputs.fixtures\n",
+            "      - name: The fixtures the fixtures job made\n",
+            1,
+        ),
+        "downloads the fixtures whatever",
+    );
+    expect(
+        good.replacen(
+            "      - name: Unpack the sparse fixtures\n        if: inputs.fixtures\n",
+            "      - name: Unpack the sparse fixtures\n",
+            1,
+        ),
+        "unpacks the fixtures whatever",
+    );
+    // ...and the fixtures job that would make a set nothing reads.
+    expect(
+        good.replacen(
+            "    if: inputs.job == 'fixtures' && inputs.fixtures\n",
+            "    if: inputs.job == 'fixtures'\n",
+            1,
+        ),
+        "runs `chore fixtures` for a caller that has none",
+    );
+    // The refusal that keeps such a call from passing empty.
+    expect(
+        good.replace(
+            "    if: inputs.job == 'fixtures' && !inputs.fixtures\n",
+            "    if: inputs.job == 'fixtures'\n",
+        ),
+        "is not `inputs.job == 'fixtures' && !inputs.fixtures`",
+    );
+    // A caller whose guest smoke is a script: the tier must step aside for it,
+    // and the command must not run for a call that named none.
+    expect(
+        good.replacen("        if: inputs.guest-smoke-command == ''\n", "", 1),
+        "runs a chore tier even when this call names a command",
+    );
+    expect(
+        good.replacen("        if: inputs.guest-smoke-command != ''\n", "", 1),
+        "runs the command of a call that named none",
+    );
+    expect(
+        good.replacen(
+            "        run: bash -c \"$COMMAND\"\n",
+            "        run: chore guest-smoke\n",
+            1,
+        ),
+        "runs something other than the command this call names",
+    );
+    // The command's log is the only record of a failure, and the upload
+    // condition has to know about its step.
+    expect(
+        good.replacen("steps.smoke.outcome != 'skipped'", "false", 1),
+        "drops the command's log",
+    );
+    // A caller whose CLI suite tests the tools it staged: the handoff, and the
+    // tier that tests them after it.
+    expect(
+        good.replacen("          COMMAND: ${{ inputs.cli-path-command }}\n", "", 1),
+        "does not take its handoff from",
+    );
+    expect(
+        good.replacen(
+            "          bash -c \"$COMMAND\" >> \"$GITHUB_PATH\"\n",
+            "",
+            1,
+        ),
+        "never puts the staged tools' directory on PATH",
+    );
+    // The semver shape, by name, by tier and by the tail its failure prints.
+    expect(
+        good.replace(
+            "    if: inputs.job == 'semver'\n",
+            "    if: inputs.job == 'lint'\n",
+        ),
+        "is not selected by `job: semver` alone",
+    );
+    expect(
+        good.replace("${TIERS:-check:semver}", "${TIERS:-test:unit}"),
+        "does not run the `check:semver` tier",
+    );
+    expect(
+        good.replace(
+            "OUTPUT_BUDGET_FAIL_TAIL: \"200\"",
+            "OUTPUT_BUDGET_FAIL_TAIL: \"0\"",
+        ),
+        "hides which items broke",
     );
 }

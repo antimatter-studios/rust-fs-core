@@ -37,16 +37,29 @@ name: driver-job
 # calls to FOUR levels, the caller counting as the first, and a single run may
 # hold TWENTY unique workflows. A caller that reaches this file from its `ci.yml`
 # is at level two, an action inside one of these jobs is level three, and a run
-# makes one call per job it has (nine at most) out of a handful of unique
+# makes one call per job it has (ten at most) out of a handful of unique
 # workflows. `tests/driver_job_workflow.rs` reads both numbers out of this
 # header, so the shape cannot drift into a depth or a count GitHub refuses.
 #
 # ONE CALL IS ONE JOB. `job` names which of the caller's jobs to run, and the
 # caller makes one call per job: `unit`, `fixtures`, `images`, `oracle`,
-# `kernel`, `guest-smoke`, `cli`, `test-arm64` or `lint`. The jobs below are
-# the shapes those names select; each of them is skipped by every other call, so
-# a call runs exactly one. A name this file does not have is refused by `refuse`
-# rather than passing as a call whose jobs all skipped.
+# `kernel`, `guest-smoke`, `cli`, `test-arm64`, `semver` or `lint`. The jobs
+# below are the shapes those names select; each of them is skipped by every
+# other call, so a call runs exactly one. A name this file does not have is
+# refused by `refuse` rather than passing as a call whose jobs all skipped.
+#
+# WHAT A DRIVER MAY NOT HAVE, AND HOW A CALL SAYS SO. A driver's jobs are
+# shaped by the tools it owns, not by this file. squashfs makes each image in
+# the job that reads it, so it has no `fixtures` job at all
+# (`tests/ci_profile.rs` asserts that); its guest smoke is
+# `scripts/guest-smoke.sh`, which no chore task names; and its CLI stages its
+# tools before `test:cli`, because a suite that read the runner's PATH would
+# test a different binary. So `fixtures: false` runs no fixture download and
+# no `chore fixtures`; `guest-smoke-command` replaces the guest-smoke tier
+# with the caller's script; `cli-path-command` prints the staged directory
+# onto `GITHUB_PATH` between the tiers that install and the tier that tests;
+# and `semver` is a job shape, because every driver has the check. Each is an
+# input or a name below, never an assumption about which driver is calling.
 #
 # THE RUNNER COMES FROM THE CALLER'S GATE. `runner` is the label the caller's
 # `<job>-gate` picked with `runner-gate pick`, and it stays in the caller
@@ -166,6 +179,33 @@ on:
         required: false
         type: boolean
         default: false
+      fixtures:
+        description: >-
+          Whether the caller has a `fixtures` job whose artifact the other
+          jobs read. `false` is squashfs: it makes each image in the job that
+          uses it, so there is no fixture artifact to download, and a call
+          that names `job: fixtures` is refused rather than uploading one
+          nothing reads.
+        required: false
+        type: boolean
+        default: true
+      guest-smoke-command:
+        description: >-
+          The caller's guest smoke as a command, for a repository whose check
+          is a script no chore task names. Empty runs the job's usual chore
+          tier; set, it runs instead of that tier, and the script is expected
+          to keep its own log under `tmp/logs/` like a tier does.
+        required: false
+        type: string
+        default: ""
+      cli-path-command:
+        description: >-
+          The caller's command that prints the directory of the tools it
+          staged, appended to `GITHUB_PATH` between the tiers that install and
+          the tier that tests. Empty leaves the tier loop exactly as it was.
+        required: false
+        type: string
+        default: ""
       cli-test-command:
         description: >-
           The caller's CLI suite as a command, because a Windows leg has no
@@ -201,7 +241,7 @@ jobs:
     name: refuse a call that names no job here
     if: >-
       !contains(fromJSON('["unit","fixtures","images","oracle","kernel",
-      "guest-smoke","cli","test-arm64","lint"]'), inputs.job)
+      "guest-smoke","cli","test-arm64","semver","lint"]'), inputs.job)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     steps:
@@ -210,8 +250,8 @@ jobs:
           JOB: ${{ inputs.job }}
         run: |
           echo "::error::$JOB is not a job driver-job.yml has; it runs unit," \
-               "fixtures, images, oracle, kernel, guest-smoke, cli, test-arm64" \
-               "and lint. One call runs one." >&2
+               "fixtures, images, oracle, kernel, guest-smoke, cli, test-arm64," \
+               "semver and lint. One call runs one." >&2
           exit 1
 
   # `chore test:unit`: the tests that need no tool, no fixture and no VM, in
@@ -373,8 +413,14 @@ jobs:
   # `chore fixtures`: the images the other jobs read, made by the real kernel
   # and mkfs inside the harness VM under KVM on x86_64, and handed on as an
   # artifact. They are disk images, the same bytes for every architecture.
+  #
+  # A CALLER WITH NO FIXTURES JOB SAYS SO WITH `fixtures: false`, and then this
+  # job does not run: squashfs makes each image in the job that reads it, so a
+  # `chore fixtures` here would make a set nothing downloads, and a call that
+  # named this job would pass having tested nothing. `refuse-fixtures` fails
+  # that call instead of hiding it.
   fixtures:
-    if: inputs.job == 'fixtures'
+    if: inputs.job == 'fixtures' && inputs.fixtures
     name: fixtures (harness VM, x86_64 KVM)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
@@ -564,12 +610,18 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      # A CALLER THAT MAKES ITS IMAGES WHERE IT READS THEM HAS NO FIXTURE
+      # ARTIFACT. With `fixtures: false` (squashfs) the download would fail
+      # before the first test and the unpack would name a tarball nobody wrote;
+      # the tiers below make what they read.
       - name: The fixtures the fixtures job made
+        if: inputs.fixtures
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: fixtures
           path: ${{ runner.temp }}
       - name: Unpack the sparse fixtures
+        if: inputs.fixtures
         run: |
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz"
           rm -- "$RUNNER_TEMP/fixtures.tar.gz"
@@ -640,6 +692,23 @@ jobs:
                "false: this driver has no test:kernel. Do not call it." >&2
           exit 1
 
+  # THE FIXTURES JOB IS REFUSED FOR THE SAME REASON AS THE KERNEL TIER. A
+  # caller that sets `fixtures: false` has no fixture artifact for the other
+  # jobs to read, and a call that names this job anyway would otherwise pass
+  # having uploaded nothing: squashfs's images are made by the job that reads
+  # them, not handed from this one.
+  refuse-fixtures:
+    if: inputs.job == 'fixtures' && !inputs.fixtures
+    name: refuse a fixtures job this caller does not have
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 1
+    steps:
+      - name: Say why
+        run: |
+          echo "::error::this call names the fixtures job and fixtures is" \
+               "false: this driver makes its images where it uses them. Do not call it." >&2
+          exit 1
+
   # `chore guest-smoke`: the guest boots and this repository's guest tooling
   # answers. The whole suite is NOT compiled and run in the guest: every test it
   # would run already runs in the jobs above, so a second in-guest run repeated
@@ -689,8 +758,14 @@ jobs:
         with:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.vm-host.outputs.box-cache-key }}
+      # A CALLER'S GUEST SMOKE MAY BE A SCRIPT NO CHORE TASK NAMES. With
+      # `guest-smoke-command` set (squashfs's `scripts/guest-smoke.sh`), that
+      # command runs instead of the tier: the script is tier-shaped itself --
+      # it writes `tmp/logs/guest-smoke.log` and prints one verdict -- so it
+      # is not wrapped in a second budget here.
       - name: The tiers this call names
         id: tier
+        if: inputs.guest-smoke-command == ''
         env:
           TIERS: ${{ inputs.tiers }}
         run: |
@@ -698,8 +773,16 @@ jobs:
           for tier in ${TIERS:-guest-smoke}; do
             chore "$tier"
           done
+      - name: The guest-smoke command this call names
+        id: smoke
+        if: inputs.guest-smoke-command != ''
+        env:
+          COMMAND: ${{ inputs.guest-smoke-command }}
+        run: bash -c "$COMMAND"
       - name: Keep the tier logs
-        if: always() && steps.tier.outcome != 'skipped'
+        if: >-
+          always() && (steps.tier.outcome != 'skipped' ||
+          steps.smoke.outcome != 'skipped')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
@@ -766,15 +849,36 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      # A CALLER WHOSE SUITE TESTS THE TOOLS IT STAGED NEEDS THE HANDOFF. The
+      # tier loop had none, and squashfs's `test:cli` reads whatever PATH
+      # finds: without the staged directory in front of the runner's, it
+      # tested a different binary. `cli-path-command` prints that directory;
+      # it goes on `GITHUB_PATH` after every tier but the last and before the
+      # last, which is the one that tests the tools as installed.
       - name: The tiers this call names
         id: tier
         env:
           TIERS: ${{ inputs.tiers }}
+          COMMAND: ${{ inputs.cli-path-command }}
         run: |
           set -euo pipefail
-          for tier in ${TIERS:-cli:install test:cli}; do
+          tiers=( ${TIERS:-cli:install test:cli} )
+          if [ -z "$COMMAND" ]; then
+            for tier in "${tiers[@]}"; do
+              chore "$tier"
+            done
+            exit 0
+          fi
+          [ "${#tiers[@]}" -ge 2 ] || {
+            echo "::error::cli-path-command needs a tier that installs and a" \
+                 "tier that tests; this call names ${#tiers[@]}" >&2
+            exit 1
+          }
+          for tier in "${tiers[@]:0:${#tiers[@]}-1}"; do
             chore "$tier"
           done
+          bash -c "$COMMAND" >> "$GITHUB_PATH"
+          chore "${tiers[${#tiers[@]}-1]}"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -875,6 +979,93 @@ jobs:
           set -euo pipefail
           read -r lines bytes <<< "$BUDGET"
           bash ../rust-fs-core/scripts/tier.sh test:cli cli "$lines" "$bytes" -- bash -c "$COMMAND"
+      - name: Keep the tier logs
+        if: always() && steps.tier.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
+          path: tmp/logs/*.log
+          if-no-files-found: error
+          retention-days: 7
+
+  # `chore check:semver`: this tree's public API against the newest version on
+  # crates.io, refusing a break the version in Cargo.toml does not declare.
+  # No fixture, no tool and no VM: only the registry. The tier is the caller's
+  # `check:semver`, which every driver's chores.yml runs through core's
+  # `scripts/tier.sh` at 40 lines / 4,000 bytes, so this job adds no second
+  # budget. The failure tail is printed in full instead, because here the tail
+  # IS the answer: which items broke.
+  semver:
+    if: inputs.job == 'semver'
+    name: semver (public API against crates.io)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    env:
+      # The version core's `scripts/semver-check.sh` expects. The action
+      # installs a prebuilt binary, checksum-verified, rather than a
+      # ten-minute build.
+      CARGO_SEMVER_CHECKS_VERSION: "0.50.0"
+      OUTPUT_BUDGET_FAIL_TAIL: "200"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
+      # named here, so this line never needs a bump. A release's push is
+      # what re-points the tag (`.github/workflows/latest.yml`, which takes
+      # the newest stable vX.Y.Z and refuses anything else), and it keeps
+      # the installer that resolves the newest release with no version input.
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+      - name: chore is the newest release, and not older than this call names
+        if: inputs.chore-version != 'latest'
+        env:
+          FLOOR: ${{ inputs.chore-version }}
+        run: |
+          set -euo pipefail
+          have="$(chore --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          newest="$(printf '%s\n%s\n' "$have" "$FLOOR" | sort -V | tail -1)"
+          if [ "$newest" != "$have" ]; then
+            echo "::error::chore $have is older than $FLOOR, which this call names" >&2
+            exit 1
+          fi
+          echo "chore $have, at least $FLOOR"
+      - name: chore siblings
+        run: chore siblings
+      - name: The C toolchain
+        if: runner.os == 'Linux'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - name: The runner packages this call adds
+        if: inputs.guest-packages != ''
+        env:
+          PACKAGES: ${{ inputs.guest-packages }}
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
+      - name: The toolchain this repository pins
+        id: pin
+        run: sed -n 's/^channel = "\(.*\)"$/toolchain=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: ${{ steps.pin.outputs.toolchain }}
+      - name: Cache cargo's downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      - name: cargo-semver-checks, at the version the script expects
+        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        with:
+          tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
+      - name: The tiers this call names
+        id: tier
+        env:
+          TIERS: ${{ inputs.tiers }}
+        run: |
+          set -euo pipefail
+          for tier in ${TIERS:-check:semver}; do
+            chore "$tier"
+          done
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
