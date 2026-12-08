@@ -54,12 +54,15 @@ name: driver-job
 # (`tests/ci_profile.rs` asserts that); its guest smoke is
 # `scripts/guest-smoke.sh`, which no chore task names; and its CLI stages its
 # tools before `test:cli`, because a suite that read the runner's PATH would
-# test a different binary. So `fixtures: false` runs no fixture download and
-# no `chore fixtures`; `guest-smoke-command` replaces the guest-smoke tier
-# with the caller's script; `cli-path-command` prints the staged directory
-# onto `GITHUB_PATH` between the tiers that install and the tier that tests;
-# and `semver` is a job shape, because every driver has the check. Each is an
-# input or a name below, never an assumption about which driver is calling.
+# test a different binary -- and packages the tarball it tested only after
+# that tier, which no handoff between tiers can reach. So `fixtures: false`
+# runs no fixture download and no `chore fixtures`; `guest-smoke-command`
+# replaces the guest-smoke tier with the caller's script;
+# `cli-path-command` prints the staged directory onto `GITHUB_PATH` between
+# the tiers that install and the tier that tests; `cli-post-command` runs
+# after every tier; and `semver` is a job shape, because every driver has
+# the check. Each is an input or a name below, never an assumption about
+# which driver is calling.
 #
 # THE RUNNER COMES FROM THE CALLER'S GATE. `runner` is the label the caller's
 # `<job>-gate` picked with `runner-gate pick`, and it stays in the caller
@@ -203,6 +206,15 @@ on:
           The caller's command that prints the directory of the tools it
           staged, appended to `GITHUB_PATH` between the tiers that install and
           the tier that tests. Empty leaves the tier loop exactly as it was.
+        required: false
+        type: string
+        default: ""
+      cli-post-command:
+        description: >-
+          The caller's command AFTER the cli tiers, for a suite that packages
+          what it tested: the release tarball, whose layout is checked there.
+          Empty by default. `cli-path-command` runs between the tiers and this
+          one after all of them, which is the order squashfs needs.
         required: false
         type: string
         default: ""
@@ -575,9 +587,21 @@ jobs:
             name="$1"; ref="$2"
             [ -n "$ref" ] || return 0
             have="$(git -C "../$name" rev-parse HEAD)"
+            # A PIN `chore siblings` FETCHED BY NAME LIVES IN FETCH_HEAD. The
+            # siblings script fetches the ref and checks the commit out
+            # detached, so nothing under refs/tags or refs/heads names it
+            # afterwards; the fetch left it in FETCH_HEAD, quoted by name.
+            # Comparing that is comparing the pin the caller actually named,
+            # where the three lookups above would refuse a checkout that is
+            # exactly at it.
+            fetch_head() {
+              grep -F "'$1'" "../$2/.git/FETCH_HEAD" 2>/dev/null |
+                head -1 | cut -f1
+            }
             want="$(git -C "../$name" rev-parse --verify --quiet "refs/tags/$ref^{commit}" ||
               git -C "../$name" rev-parse --verify --quiet "refs/heads/$ref^{commit}" ||
-              git -C "../$name" rev-parse --verify --quiet "$ref^{commit}")" ||
+              git -C "../$name" rev-parse --verify --quiet "$ref^{commit}" ||
+              fetch_head "$ref" "$name")" ||
               { echo "::error::../$name has no $ref to compare against" >&2; exit 1; }
             # At or ahead of the pin, which is the rule chore siblings itself
             # keeps: a checkout never rewinds a newer one.
@@ -879,6 +903,16 @@ jobs:
           done
           bash -c "$COMMAND" >> "$GITHUB_PATH"
           chore "${tiers[${#tiers[@]}-1]}"
+      # A CALLER THAT PACKAGES WHAT ITS TIERS TESTED NEEDS A STEP AFTER THEM.
+      # squashfs runs `test:cli`, then core's `package-cli.sh` packages the
+      # release tarball and checks its layout; `cli-path-command` is a handoff
+      # between the tiers, so the packaging had nowhere to run and the tarball a
+      # release attaches was never made here. This runs after every tier.
+      - name: The post-tier command this call names
+        if: inputs.cli-post-command != ''
+        env:
+          COMMAND: ${{ inputs.cli-post-command }}
+        run: bash -c "$COMMAND"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -90,6 +90,7 @@ const SHORT: &[(&str, &str)] = &[
     ("harness-ref", ""),
     ("guest-smoke-command", ""),
     ("cli-path-command", ""),
+    ("cli-post-command", ""),
 ];
 
 /// The three switches, and the state the common call leaves them in: a caller
@@ -199,6 +200,18 @@ fn when<'a, 'input>(node: &'a Yaml<'input>) -> &'a str {
     node.as_mapping_get("if")
         .and_then(Yaml::as_str)
         .unwrap_or("")
+}
+
+/// Where a named step sits in its job, for the two that must stay in this
+/// order: the tier that tests the tools, then the packaging after it.
+fn place(job: &Yaml<'_>, name: &str) -> Option<usize> {
+    job.as_mapping_get("steps")
+        .and_then(Yaml::as_sequence)
+        .and_then(|steps| {
+            steps
+                .iter()
+                .position(|step| step.as_mapping_get("name").and_then(Yaml::as_str) == Some(name))
+        })
 }
 
 /// The `run:` script of a step, or `""` when it has none.
@@ -376,6 +389,66 @@ fn shape_gaps(yaml: &str) -> Vec<String> {
                 }
             }
         },
+    }
+
+    // `cli-post-command`: what a suite packages from the build its tiers
+    // tested runs after them, and a call that named none runs nothing.
+    match job(&doc, "cli") {
+        None => {}
+        Some(cli) => match step(cli, "The post-tier command this call names") {
+            None => gaps
+                .push("the cli job has no step after its tiers for `cli-post-command`".to_owned()),
+            Some(post) => {
+                if !when(post).contains("inputs.cli-post-command != ''") {
+                    gaps.push(
+                        "the cli job runs a post-tier command of a call that named none".to_owned(),
+                    );
+                }
+                if env(post, "COMMAND") != Some("${{ inputs.cli-post-command }}") {
+                    gaps.push(
+                        "the cli job does not take its post-tier command from \
+                         `inputs.cli-post-command`"
+                            .to_owned(),
+                    );
+                }
+                if !script(post).contains("bash -c \"$COMMAND\"") {
+                    gaps.push(
+                        "the post-tier step runs something other than the command this call \
+                         names"
+                            .to_owned(),
+                    );
+                }
+                match (
+                    place(cli, "The tiers this call names"),
+                    place(cli, "The post-tier command this call names"),
+                ) {
+                    (Some(tiers), Some(post)) if post > tiers => {}
+                    (None, _) => gaps.push(
+                        "the cli job has no tier step to run before its packaging".to_owned(),
+                    ),
+                    _ => gaps.push(
+                        "the cli job packages before the tiers that test the tools it packages"
+                            .to_owned(),
+                    ),
+                }
+            }
+        },
+    }
+
+    // A pin `chore siblings` fetched by name lives in FETCH_HEAD and nowhere
+    // under refs/tags or refs/heads: the check compares that, or a checkout
+    // exactly at the pin is refused as one that has no pin at all.
+    match job(&doc, "test").and_then(|test| step(test, "The siblings are the refs this call names"))
+    {
+        None => gaps.push("the test job has no check of the refs it names".to_owned()),
+        Some(refs) => {
+            let script = script(refs);
+            if !script.contains("fetch_head \"$ref\"") {
+                gaps.push(
+                    "the refs check refuses a pin that was fetched into FETCH_HEAD".to_owned(),
+                );
+            }
+        }
     }
 
     // `semver`: the tier and the failure tail every driver's job uses.
@@ -870,6 +943,41 @@ fn the_reader_discriminates() {
             1,
         ),
         "never puts the staged tools' directory on PATH",
+    );
+    // A caller that packages the build its tiers tested: the step after the
+    // tiers, gated on the input, running the command and not before them.
+    expect(
+        good.replacen("        if: inputs.cli-post-command != ''\n", "", 1),
+        "runs a post-tier command of a call that named none",
+    );
+    expect(
+        good.replacen("          COMMAND: ${{ inputs.cli-post-command }}\n", "", 1),
+        "does not take its post-tier command from",
+    );
+    // ...and it is a step after the tier that tests, not one before it.
+    expect(
+        good
+            .replacen(
+                "      # last, which is the one that tests the tools as installed.\n      - name: The tiers this call names",
+                "      # last, which is the one that tests the tools as installed.\n      - name: The post-tier command this call names",
+                1,
+            )
+            .replacen(
+                "      - name: The post-tier command this call names\n        if: inputs.cli-post-command != ''\n",
+                "      - name: The tiers this call names\n        if: inputs.cli-post-command != ''\n",
+                1,
+            ),
+        "packages before the tiers",
+    );
+    // A pin fetched by name lives in FETCH_HEAD: without the fallback, a
+    // checkout exactly at the pin reads as one with no pin at all.
+    expect(
+        good.replacen(
+            " ||\n              fetch_head \"$ref\" \"$name\")",
+            "\")",
+            1,
+        ),
+        "refuses a pin that was fetched into FETCH_HEAD",
     );
     // The semver shape, by name, by tier and by the tail its failure prints.
     expect(
