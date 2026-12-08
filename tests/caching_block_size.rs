@@ -8,7 +8,7 @@
 //! device is large.
 //!
 //! Neither is hypothetical. The clamp in `block()` exists because
-//! `am-fs-squashfs` declares its block size from the archive's superblock,
+//! `rust-fs-squashfs` declares its block size from the archive's superblock,
 //! and a field that comes off the disk is a field a truncated, fuzzed or
 //! hostile image can set to anything.
 

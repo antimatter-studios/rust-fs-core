@@ -37,6 +37,9 @@ pub fn parse(output: &str) -> Option<Identity> {
         && !tool.contains(char::is_whitespace)
         && !crate_name.is_empty()
         && !crate_name.contains(char::is_whitespace)
+        // Every crate is rust-fs-* or rust-img-*; an am-* name is the retired
+        // identity, so a line that answers with one is not ours (#412).
+        && !crate_name.starts_with("am-")
         && version.split('.').count() >= 3
         && !version.contains(char::is_whitespace);
     well_formed.then(|| Identity {
@@ -61,13 +64,32 @@ mod tests {
     #[test]
     fn our_shape_is_read() {
         assert_eq!(
-            parse("mkfs.ext4 (am-fs-ext4) 0.6.0\n"),
-            identity("mkfs.ext4", "am-fs-ext4", "0.6.0")
+            parse("mkfs.ext4 (rust-fs-ext4) 0.6.0\n"),
+            identity("mkfs.ext4", "rust-fs-ext4", "0.6.0")
         );
         assert_eq!(
-            parse("img.qcow2 (am-img-qcow2) 0.4.5\ntrailing lines are ignored\n"),
-            identity("img.qcow2", "am-img-qcow2", "0.4.5")
+            parse("img.qcow2 (rust-img-qcow2) 0.4.5\ntrailing lines are ignored\n"),
+            identity("img.qcow2", "rust-img-qcow2", "0.4.5")
         );
+    }
+
+    /// The retired `am-*` identity is refused even when the shape is perfect,
+    /// so a tool that answers with it is reported as another package's, never
+    /// as ours (#412).
+    ///
+    /// THE `am-*` STRINGS BELOW ARE NEGATIVE TEST INPUTS, not names to
+    /// migrate. They are what an old build of ours, or a stale lock's copy,
+    /// still answers, and the point of the test is that it is refused. Do not
+    /// "clean them up" to `rust-*`: that would delete the case.
+    #[test]
+    fn the_retired_am_name_is_nobodys() {
+        for retired in [
+            "mkfs.ext4 (am-fs-ext4) 0.6.0",
+            "img.qcow2 (am-img-qcow2) 0.4.5",
+            "fs.x (am-fs-x) 1.2.3",
+        ] {
+            assert_eq!(parse(retired), None, "{retired:?}");
+        }
     }
 
     #[test]
@@ -93,7 +115,9 @@ mod tests {
             "btrfs-progs v6.6.3",
             "xfs_db version 6.1.0",
             "",
-            // Each half of the shape, broken on its own.
+            // Each half of the shape, broken on its own. The `am-fs-x` ones
+            // are negative inputs too: a broken version must not be rescued
+            // by, or confuse, the retired name.
             "fs.x () 1.2.3",
             " (am-fs-x) 1.2.3",
             "two words (am-fs-x) 1.2.3",
@@ -109,17 +133,17 @@ mod tests {
     fn the_line_clap_prints_is_the_line_parse_reads() {
         let family = super::super::Family {
             repo: "rust-fs-x",
-            crate_name: "am-fs-x",
+            crate_name: "rust-fs-x",
             version: "1.2.3",
             about: "",
             install_hints: &[],
             tools: &[],
         };
-        assert_eq!(clap_version(&family), "(am-fs-x) 1.2.3");
-        assert_eq!(line(&family, "fs.x"), "fs.x (am-fs-x) 1.2.3");
+        assert_eq!(clap_version(&family), "(rust-fs-x) 1.2.3");
+        assert_eq!(line(&family, "fs.x"), "fs.x (rust-fs-x) 1.2.3");
         assert_eq!(
             parse(&line(&family, "fs.x")),
-            identity("fs.x", "am-fs-x", "1.2.3")
+            identity("fs.x", "rust-fs-x", "1.2.3")
         );
     }
 }

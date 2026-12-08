@@ -29,9 +29,10 @@
 #      then ../rust-fs-core, the main checkout's one copy. A path is built
 #      from this file's own location, so it is POSIX on every runner, Git
 #      Bash included, and a local change to core is exercised, not shadowed.
-#   3. Wherever cargo resolved the rust-fs-core dependency (am-fs-core up to
-#      0.2.24, still accepted while the family moves) -- the registry copy
-#      of the pinned release. Reading cargo's JSON needs python3.
+#   3. Wherever cargo resolved the rust-fs-core dependency -- the registry
+#      copy of the pinned release. The retired am-fs-core name is not
+#      accepted: every crate is rust-*, and a lock or fallback that still
+#      names am-* must fail rather than resolve (#412).
 #
 # A COPY IS ACCEPTED ON ITS ANSWER TO --version AND NOTHING ELSE. A script
 # that answers something else is fatal, not a reason to look elsewhere:
@@ -84,7 +85,7 @@ try:
 except Exception:
     sys.exit(0)
 print(next((p["manifest_path"].rsplit("/", 1)[0]
-            for p in packages if p["name"] in ("rust-fs-core", "am-fs-core")), ""))
+            for p in packages if p["name"] == "rust-fs-core"), ""))
 ' || true)"
     [ -n "$CORE_DIR" ] || die "cargo could not say where rust-fs-core is."
     SOURCE="$CORE_DIR/$SCRIPT_REL"

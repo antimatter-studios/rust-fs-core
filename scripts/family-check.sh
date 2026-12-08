@@ -71,6 +71,24 @@ if [ "$CALLER" != "$CORE" ]; then
     fi
 fi
 
+# 3. Every crate is rust-fs-* or rust-img-*; a manifest or lock that names
+#    the retired am-* identity fails. A `former-name` line is the semver
+#    check's deliberate comparison with the old crate, not a dependency.
+#
+#    Manifests and locks only. Source files may name am-* on purpose as
+#    NEGATIVE test inputs -- the strings a stale build still answers, which
+#    the code must refuse -- and those are the case being tested, not a
+#    leftover to migrate. A guard over src/ would delete the tests instead.
+for path in "$CALLER"/Cargo.toml "$CALLER"/Cargo.lock \
+            "$CALLER"/fuzz/Cargo.toml "$CALLER"/fuzz/Cargo.lock; do
+    [ -f "$path" ] || continue
+    hits="$(grep -nE 'am-(fs|img|lzo)[a-z0-9-]*' "$path" 2>/dev/null \
+        | grep -vE '^[0-9]+:[[:space:]]*(#|former-name[[:space:]]*=)' || true)"
+    if [ -n "$hits" ]; then
+        fail "$path names the retired am-* identity; every crate is rust-* (#412):"$'\n'"${hits//$CALLER\//}"
+    fi
+done
+
 if [ "$fails" -gt 0 ]; then
     echo "family-check: $fails check(s) failed" >&2
     exit 1
