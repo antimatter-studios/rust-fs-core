@@ -79,13 +79,16 @@ fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 for sibling in "${siblings[@]}"; do
-    # Where the caller's `chore siblings` put it: inside the worktree, or
-    # beside the main tree. scripts/siblings.sh is where that rule is
-    # spelled, so this asks it rather than guessing ../SIBLING.
+    # Where `chore siblings` put it: beside the MAIN tree, which is the one
+    # checkout every worktree of every crate reads. scripts/siblings.sh is
+    # where that rule is spelled, so this asks it rather than guessing
+    # ../SIBLING -- from a linked worktree, ../SIBLING is beside the
+    # worktree, which is not the shared checkout.
     source="$(FS_CORE_CALLER="$CALLER" bash "$HERE/siblings.sh" --path "$sibling" 2>/dev/null || true)"
     [ -n "$source" ] || source="$CALLER/../$sibling"
-    # A repository that has not adopted the per-worktree checkout yet has
-    # only ../SIBLING, and its `chore siblings` task is what moves that.
+    # A caller that has not run `chore siblings` has only `../SIBLING`, beside
+    # itself, and this asks the shared checkout first. The fallback is what a
+    # tree that is not a git checkout -- a test's sandbox, a copy -- has.
     [ -e "$source/.git" ] || source="$CALLER/../$sibling"
     [ -e "$source/.git" ] ||
         die "$sibling is not checked out at $source -- run 'chore siblings'."

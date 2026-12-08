@@ -1,47 +1,56 @@
 #!/usr/bin/env bash
 # siblings.sh -- check the calling repository's path siblings out at their
-# pinned refs, each worktree with a checkout of its own, and answer where
-# each one is. Run it as `scripts/core.sh siblings`; this file is the only
-# copy.
+# pinned refs, and answer where each one is. Run it as `scripts/core.sh
+# siblings`; this file is the only copy.
 #
 #   scripts/core.sh siblings NAME URL REF [NAME URL REF...]
 #   scripts/core.sh siblings --path NAME
 #
-# ONE CHECKOUT PER WORKTREE, NOT ONE PER MACHINE.
+# ONE SHARED CHECKOUT, BESIDE THE MAIN TREE.
 #
-# This used to be one copy at ../NAME, shared by every worktree on the
-# machine. A worker on another branch moved it: on 2026-12-05 the shared
-# rust-fs-core beside rust-fs-erofs sat on `keep/test-support-file-volume`
-# instead of the pinned scripts ref, and one integration test failed while
-# the branch was fine. A checkout is a property of the worktree that asks
-# for it, not of the machine.
+# A sibling lives at ../NAME, beside the main tree, and every worktree of
+# every crate on the machine reaches the same one -- which is what a
+# developer's ../rust-fs-core path and a cargo path dependency already
+# name, and the whole point of siblings over submodules. A path built from
+# this file's own location would be a different sibling from each
+# worktree, and one machine would end up with hundreds of copies of core.
 #
-#   - the main checkout keeps ../NAME, the one copy a developer's
-#     ../rust-fs-core path and a cargo path dependency already name;
-#   - a linked worktree gets .siblings/NAME, inside the worktree. It moves,
-#     or is deleted, with the worktree, it cannot be reached by a sibling
-#     task run in another one, and `scripts/core.sh` reads that path before
-#     ../rust-fs-core.
+# THE CHECKOUT IS ONE, SO NOTHING HERE MAY MOVE IT OFF ITS BRANCH.
 #
-# The directory is inside the worktree and holds git checkouts, so it has to
-# be ignored: this refuses to make one the caller would see as untracked,
-# because `git add -A` would then take a whole sibling repository with it.
+# Every worktree on the machine reads this checkout, so the ref it is on is
+# everyone's, whatever the worktree that moved it was doing. On 2026-12-05
+# the shared rust-fs-core beside rust-fs-erofs sat on
+# `keep/test-support-file-volume` instead of the pinned scripts ref, and one
+# integration test failed while the branch was fine. A process that changes
+# this checkout's branch -- or leaves work in it -- is the bug, so this
+# REFUSES rather than repairing around it: a checkout on a named branch
+# other than main, or with uncommitted changes, is reported with the
+# branch and every worktree that could own it, and nothing is fetched or
+# moved. A worktree that needs another ref of a sibling makes one for
+# itself with `git -C ../NAME worktree add <scratch>/<ref> <ref>`, and
+# `git worktree remove` deletes it afterwards; it must not move this
+# checkout. A per-worktree copy, `.siblings/NAME` inside a worktree, is not
+# an answer either: it is outside git worktree management, uncleanable,
+# and hundreds of them is the predictable end state. `scripts/stray-siblings.sh`
+# finds the ones that were made anyway.
+#
+# A DETACHED CHECKOUT IS NOT A BRANCH. A driver's CI has no ../NAME at all
+# and this script's own fetch-by-ref makes one, detached at its pinned tag,
+# so detached is this script's doing and is left to the pin below.
 #
 # THE PIN IS A FLOOR, NOT A TARGET. A checkout at or ahead of the pinned ref
 # is left exactly as it is, on whatever branch that is: the oldest pin must
-# not rewind a newer checkout. The main checkout's copies are shared by
-# every crate here, so one below the pin is only moved by
-# fast-forwarding a main that is already checked out, and anything else is
-# reported for a human. A worktree's own copy is that worktree's: it is
-# moved to the pin when it is behind, and left alone when it is ahead -- a
-# branch a worker made there keeps its commits.
+# not rewind a newer checkout. Only a checkout genuinely below the floor is
+# moved, and only by fast-forwarding a main that is already checked out.
+# Anything else is reported for a human, because this is one checkout shared
+# by every crate here.
 #
 # A DIRTY CHECKOUT IS NEVER MOVED. A checkout is destructive to
 # uncommitted work, and refusing is the only safe answer.
 #
 # `--path NAME` NAMES NOTHING AND TOUCHES NOTHING. It prints where NAME's
 # checkout is whether or not it exists, so `scripts/core.sh stage-siblings`
-# stages the worktree's own copy without guessing a path.
+# stages it without guessing a path.
 #
 # THE CALLER'S OWN BOOTSTRAP. This file lives in the checkout it is about,
 # so a repository with no sibling at all cannot run it to make the first
@@ -77,25 +86,24 @@ CALLER="$(cd "$CALLER" && pwd)"
 # main tree, so every checkout of every crate agrees where that is.
 common="$(git -C "$CALLER" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ||
     die "$CALLER is not a git checkout."
+# A DIRECTORY INSIDE A CHECKOUT IS NOT THE CALLER. git walks up, so a caller
+# that is not a checkout at all answers with the one above it -- a caller under
+# this repository's tmp/, say -- and the sibling set would then be the parent
+# of THIS tree, which is another machine path entirely. The toplevel has to
+# be the caller itself.
+toplevel="$(git -C "$CALLER" rev-parse --show-toplevel 2>/dev/null || true)"
+[ "$toplevel" = "$CALLER" ] ||
+    die "$CALLER is not the top of a git checkout."
 MAIN="$(cd "$common/.." && pwd)"
 ROOT="$(dirname "$MAIN")"
-if [ "$CALLER" = "$MAIN" ]; then
-    shared=1
-else
-    shared=0
-fi
 
 # Where NAME's checkout is, whether or not it exists.
 path_of() {
     local name="$1"
     case "$name" in
-        "" | . | .. | .git | .siblings | */*) usage "'$name' is not a sibling's directory name." ;;
+        "" | . | .. | .git | */*) usage "'$name' is not a sibling's directory name." ;;
     esac
-    if [ "$shared" = 1 ]; then
-        printf '%s/%s\n' "$ROOT" "$name"
-        return 0
-    fi
-    printf '%s/.siblings/%s\n' "$CALLER" "$name"
+    printf '%s/%s\n' "$ROOT" "$name"
 }
 
 if [ "${1:-}" = "--path" ]; then
@@ -107,8 +115,6 @@ fi
 [ $# -gt 0 ] || usage
 [ $(($# % 3)) -eq 0 ] || usage "name each sibling as NAME URL REF."
 
-# Every name is checked before anything is fetched or moved, and a worktree's
-# directory is proved to be ignored before a repository is put in it.
 args=("$@")
 names=()
 i=0
@@ -119,15 +125,56 @@ done
 for name in "${names[@]}"; do
     path_of "$name" >/dev/null
 done
-if [ "$shared" = 0 ]; then
-    git -C "$CALLER" check-ignore -q .siblings/probe >/dev/null 2>&1 || {
-        echo "siblings: $CALLER/.siblings is not ignored, and it holds a checkout" >&2
-        echo "          per sibling -- a 'git add -A' there would commit one." >&2
-        echo "          Add '.siblings/' to the repository's .gitignore." >&2
+
+# What the checkout is: the branch, or a detached HEAD this script's own
+# fetch-by-ref made. Anything else is a worktree that moved it.
+state_of() {
+    local dir="$1" branch
+    branch="$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    if [ "$branch" = "HEAD" ]; then
+        printf 'detached at %s\n' "$(git -C "$dir" rev-parse --short HEAD)"
+    else
+        printf "on '%s'\n" "$branch"
+    fi
+}
+
+# The worktrees that could have moved it, as `git worktree list` reports
+# them: the one whose HEAD holds the branch is the one that moved it.
+worktrees_of() {
+    git -C "$1" worktree list 2>/dev/null | sed 's/^/          /' || true
+}
+
+# The guard, before anything is fetched or moved: this checkout is read by
+# every worktree on the machine, and a run that repaired around a branch
+# someone changed would hide the change instead of reporting it.
+refuse_if_moved() {
+    local dir="$1" state branch
+    state="$(state_of "$dir")"
+    case "$state" in
+        "on 'main'" | detached*) ;;
+        *)
+            {
+                echo "siblings: $dir is $state, not on main."
+                echo "          These are its worktrees, and one of them moved it:"
+                worktrees_of "$dir"
+                echo "          A different ref of a sibling is a 'git worktree add' of it:"
+                echo "          make one, and never move this checkout."
+            } >&2
+            exit 1
+            ;;
+    esac
+    if [ -n "$(git -C "$dir" status --porcelain 2>/dev/null)" ]; then
+        branch="$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        {
+            echo "siblings: $dir has uncommitted changes -- refusing to move it."
+            echo "          These are its worktrees, and one of them left them:"
+            worktrees_of "$dir"
+            echo "          A different ref of a sibling is a 'git worktree add' of it:"
+            echo "          commit there, or remove the checkout yourself."
+        } >&2
         exit 1
-    }
-    mkdir -p "$CALLER/.siblings"
-fi
+    fi
+}
 
 while [ $# -gt 0 ]; do
     name="$1"
@@ -137,11 +184,8 @@ while [ $# -gt 0 ]; do
 
     dir="$(path_of "$name")"
     if [ -e "$dir/.git" ]; then
-        [ -n "$(git -C "$dir" status --porcelain)" ] &&
-            die "$dir has uncommitted changes -- refusing to move it."
-        if [ "$shared" = 1 ]; then
-            git -C "$dir" fetch --quiet origin main
-        fi
+        refuse_if_moved "$dir"
+        git -C "$dir" fetch --quiet origin main
         # A tag fetched by name lands in FETCH_HEAD, not in refs/tags, so a
         # second run on the same checkout cannot resolve `$ref` by name.
         git -C "$dir" fetch --quiet origin "$ref" ||
@@ -151,20 +195,17 @@ while [ $# -gt 0 ]; do
             echo "siblings: $name at or ahead of $ref ($dir)"
             continue
         fi
-        if [ "$shared" = 0 ]; then
-            git -C "$dir" checkout --quiet --detach "$pin" ||
-                die "$dir did not move to $ref."
-            echo "siblings: $name moved to $ref ($dir)"
-            continue
-        fi
         current="$(git -C "$dir" rev-parse --abbrev-ref HEAD)"
         if [ "$current" = "main" ] &&
             git -C "$dir" merge --ff-only --quiet origin/main 2>/dev/null; then
             echo "siblings: $name fast-forwarded to $(git -C "$dir" rev-parse --short HEAD) ($dir)"
             continue
         fi
-        echo "siblings: $name is on '$current' and below $ref; this task will not move it." >&2
-        echo "          It is one checkout shared by every crate here -- move it yourself." >&2
+        {
+            echo "siblings: $name is on '$current' and below $ref; this task will not move it."
+            echo "          It is one checkout shared by every crate here -- move it yourself."
+            worktrees_of "$dir"
+        } >&2
         exit 1
     fi
 

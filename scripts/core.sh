@@ -10,7 +10,8 @@
 #   scripts/core.sh package-cli VERSION LABEL  the release tarball, built and checked
 #   scripts/core.sh stage-siblings SHARE SIB.. on the host: path siblings staged for a test VM
 #   scripts/core.sh guest-rust-run NAME SHARE.. in a test VM: siblings, toolchain, then the suite
-#   scripts/core.sh siblings NAME URL REF..    the path siblings, each worktree with its own
+#   scripts/core.sh siblings NAME URL REF..    the path siblings, one shared checkout
+#   scripts/core.sh stray-siblings NAME URL..  the copies of a sibling nobody shares
 #
 # THIS FILE IS THE SAME IN EVERY REPOSITORY, byte for byte, and its canonical
 # copy is rust-fs-core's scripts/core.sh. It is the one piece a repository has
@@ -24,11 +25,9 @@
 #      to something else is not an override. A relative value is also tried
 #      against this repository's root, decided by looking rather than by the
 #      string's shape, which on Windows starts with a drive letter.
-#   2. The sibling checkout .siblings/rust-fs-core, which `chore siblings`
-#      puts in a WORKTREE so a worker on another branch cannot move it, and
-#      then ../rust-fs-core, the main checkout's one copy. A path is built
-#      from this file's own location, so it is POSIX on every runner, Git
-#      Bash included, and a local change to core is exercised, not shadowed.
+#   2. The sibling checkout ../rust-fs-core. Its path is built from this
+#      file's own location, so it is POSIX on every runner, Git Bash
+#      included, and a local change to core is exercised, not shadowed.
 #   3. Wherever cargo resolved the rust-fs-core dependency -- the registry
 #      copy of the pinned release. The retired am-fs-core name is not
 #      accepted: every crate is rust-*, and a lock or fallback that still
@@ -45,14 +44,14 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-    echo "usage: scripts/core.sh test-floor|semver-check|family-check|guest-rust-toolchain|ci-gate|release-gate|stage-siblings|guest-rust-run|package-cli|siblings [ARG...]" >&2
+    echo "usage: scripts/core.sh test-floor|semver-check|family-check|guest-rust-toolchain|ci-gate|release-gate|stage-siblings|guest-rust-run|package-cli|siblings|stray-siblings [ARG...]" >&2
     exit 2
 }
 [ $# -ge 1 ] || usage
 NAME="$1"
 shift
 case "$NAME" in
-    test-floor|semver-check|family-check|guest-rust-toolchain|ci-gate|release-gate|stage-siblings|guest-rust-run|package-cli|siblings) ;;
+    test-floor|semver-check|family-check|guest-rust-toolchain|ci-gate|release-gate|stage-siblings|guest-rust-run|package-cli|siblings|stray-siblings) ;;
     *) echo "core.sh: rust-fs-core has no family script named '$NAME'." >&2; usage ;;
 esac
 SCRIPT_REL="scripts/$NAME.sh"
@@ -69,8 +68,6 @@ die() {
 if [ -n "${FS_CORE_ROOT:-}" ]; then
     SOURCE="$FS_CORE_ROOT/$SCRIPT_REL"
     [ -f "$SOURCE" ] || [ ! -f "$REPO/$SOURCE" ] || SOURCE="$REPO/$SOURCE"
-elif [ -f "$REPO/.siblings/rust-fs-core/$SCRIPT_REL" ]; then
-    SOURCE="$REPO/.siblings/rust-fs-core/$SCRIPT_REL"
 elif [ -f "$REPO/../rust-fs-core/$SCRIPT_REL" ]; then
     SOURCE="$REPO/../rust-fs-core/$SCRIPT_REL"
 else

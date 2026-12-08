@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Each worktree checks its path siblings out for itself, and the main
-# checkout keeps the one copy everybody already names.
+# The sibling is ONE shared checkout beside the main tree, and nothing may
+# move it off its branch.
 #
 # A shared ../rust-fs-core was moved by whoever was working on core: on
 # 2026-12-05 the shared sibling beside rust-fs-erofs sat on
 # `keep/test-support-file-volume` instead of the pinned scripts ref, and one
-# integration test failed while the branch was fine. `scripts/core.sh
-# siblings` therefore puts a worktree's siblings inside that worktree, at
-# .siblings/NAME, and leaves ../NAME to the main checkout -- and core.sh
-# reads the worktree's copy before it reads ../rust-fs-core.
+# integration test failed while the branch was fine.
 #
-# This drives the one copy from a caller with real git siblings beside it
-# and a real worktree of its own: the main checkout's copy is beside it,
-# each worktree's is inside it, a worktree's copy follows the pin, a dirty
-# checkout is refused, a directory that is not ignored is refused before a
-# repository goes in it, and --path names a place without making one.
+# `scripts/core.sh siblings` therefore keeps ../NAME beside the main tree,
+# every worktree reading the same one, and REFUSES a checkout that a worker
+# moved -- on another branch, or with uncommitted work -- naming the branch
+# and its worktrees rather than repairing around it. A worktree that needs
+# another ref makes a `git worktree add` of the sibling instead, so there is
+# no per-worktree copy, `.siblings/NAME`, to make: that shape is outside
+# git worktree management and uncleanable, and `scripts/stray-siblings.sh`
+# exists to find it.
+#
+# This drives the one copy from a caller with a real sibling beside it and
+# worktrees of its own: the shared checkout is the one every worktree
+# reads, nothing is put inside a worktree, a worktree's run is not a second
+# copy, the pin is a floor, a branch and a dirty tree are refused, and
+# --path names a place without making one.
 #
 #   bash tests/scripts/test-siblings.sh
 # shellcheck disable=SC2015  # ok() always succeeds: `A && ok || bad` is if/else
@@ -53,15 +59,15 @@ git -C "$REMOTE" commit -q -a -m two
 git -C "$REMOTE" tag -a v2 -m v2
 URL="file://$REMOTE"
 
-# The caller, and a worktree of it: every driver's layout.
+# The caller, and a worktree of it: every driver's layout. The sibling set
+# lives beside the caller's main tree, which is $WORK.
 CALLER="$WORK/rust-fs-example"
 mkdir -p "$CALLER"
-printf '.siblings/\n' > "$CALLER/.gitignore"
 git init -q -b main "$CALLER"
-git -C "$CALLER" add .gitignore
-git -C "$CALLER" commit -q -m one
-WT="$SANDBOX/worktree"
+git -C "$CALLER" commit -q --allow-empty -m one
+WT="$WORK/worktree"
 git -C "$CALLER" worktree add -q -b slow "$WT"
+SHARED="$WORK/rust-fs-core"
 
 # run <caller> [ARG...] -- the script as that caller runs it. The status
 # lands in $status and the output in $out.
@@ -73,112 +79,138 @@ run() {
 }
 sha() { git -C "$1" rev-parse HEAD; }
 
-# 1. The main checkout keeps ../NAME.
+# 1. The sibling is made beside the main tree, and nothing is put inside a
+#    worktree before or after.
+run "$WT" --path rust-fs-core
+[ "$status" -eq 0 ] && [ "$out" = "$SHARED" ] &&
+    ok || bad "--path from a worktree does not name $SHARED: $out"
+[ ! -e "$WT/.siblings" ] &&
+    ok || bad "--path made a per-worktree copy"
 run "$CALLER" rust-fs-core "$URL" main
 [ "$status" -eq 0 ] || bad "the main checkout's run failed: $out"
-[ -e "$WORK/rust-fs-core/.git" ] && ok || bad "the main checkout has no ../rust-fs-core"
-[ "$(sha "$WORK/rust-fs-core")" = "$(sha "$REMOTE")" ] &&
-    ok || bad "the main checkout's sibling is not at the pinned ref"
-[ ! -e "$CALLER/.siblings/rust-fs-core" ] &&
-    ok || bad "the main checkout put a sibling inside itself"
-# The machine's shared copy is the one people work in, and it is on main.
-# Nothing in this task moves a copy off its branch, so a fresh one is at
-# the pin and detached; from there on it is a checkout on main.
-git -C "$WORK/rust-fs-core" checkout -q -B main
+[ -e "$SHARED/.git" ] && ok || bad "the shared ../rust-fs-core was not made"
 
-# 2. A worktree gets its own, inside itself, and the main checkout's stays.
+# A directory INSIDE a checkout is not the caller: git walks up and answers
+# with the checkout above it, so the sibling set would be the parent of THIS
+# tree -- another machine's path -- and a staging run read the real sibling
+# instead of the sandbox's while the caller was the sandbox.
+INSIDE="$CALLER/inside"
+mkdir -p "$INSIDE"
+run "$INSIDE" --path rust-fs-core
+[ "$status" -ne 0 ] &&
+    ok || bad "a directory inside a checkout answered --path: $out"
+grep -q 'not the top of a git checkout' <<<"$out" &&
+    ok || bad "the refusal does not say the caller is not a checkout's top: $out"
+rmdir "$INSIDE"
+[ "$(sha "$SHARED")" = "$(sha "$REMOTE")" ] &&
+    ok || bad "the shared sibling is not at the pinned ref"
+
+# 2. A worktree reads that one checkout, and makes none of its own. The
+#    machine's shared copy is the one people work in, and it is on main.
+git -C "$SHARED" checkout -q -B main
 run "$WT" rust-fs-core "$URL" main
 [ "$status" -eq 0 ] || bad "the worktree's run failed: $out"
-[ -e "$WT/.siblings/rust-fs-core/.git" ] &&
-    ok || bad "the worktree has no .siblings/rust-fs-core"
-[ "$(sha "$WT/.siblings/rust-fs-core")" = "$(sha "$REMOTE")" ] &&
-    ok || bad "the worktree's sibling is not at the pinned ref"
-[ "$WT/.siblings/rust-fs-core" -ef "$WORK/rust-fs-core" ] &&
-    bad "the worktree and the main checkout share one sibling" ||
-    ok
+case "$out" in
+    *"at or ahead of"*) ok ;;
+    *) bad "the worktree did not read the shared checkout: $out" ;;
+esac
+[ ! -e "$WT/.siblings" ] &&
+    ok || bad "a run from a worktree made a per-worktree copy"
+[ "$(sha "$SHARED")" = "$(sha "$REMOTE")" ] &&
+    ok || bad "the worktree's run moved the shared checkout off the pin"
 
-# 3. Two worktrees never share one: a commit in one is not in the other.
+# 3. Two worktrees read the same one: a commit in it is seen in both.
 WT2="$SANDBOX/worktree2"
 git -C "$CALLER" worktree add -q -b fast "$WT2"
 run "$WT2" rust-fs-core "$URL" main
 [ "$status" -eq 0 ] || bad "the second worktree's run failed: $out"
-[ "$WT2/.siblings/rust-fs-core" -ef "$WT/.siblings/rust-fs-core" ] &&
-    bad "two worktrees share one sibling" ||
-    ok
-printf 'mine\n' > "$WT/.siblings/rust-fs-core/src.txt"
-if [ "$(cat "$WT2/.siblings/rust-fs-core/src.txt")" = mine ]; then
-    bad "a change in one worktree's sibling reached another's"
-else
-    ok
-fi
-git -C "$WT/.siblings/rust-fs-core" checkout -q -- src.txt
+[ ! -e "$WT2/.siblings" ] &&
+    ok || bad "the second worktree made a per-worktree copy"
 
-# 4. A worktree's copy follows the pin when it is behind.
+# 4. The pin is a floor: a checkout behind it on main is fast-forwarded.
 printf 'three\n' > "$REMOTE/src.txt"
 git -C "$REMOTE" commit -q -a -m three
 git -C "$REMOTE" tag -a v3 -m v3
 run "$WT" rust-fs-core "$URL" main
-[ "$status" -eq 0 ] || bad "the worktree's move to the pin failed: $out"
-[ "$(sha "$WT/.siblings/rust-fs-core")" = "$(sha "$REMOTE")" ] &&
-    ok || bad "the worktree's sibling did not move to the pin"
-
-# 5. A checkout at or ahead is left alone; the main checkout fast-forwards.
-run "$WT" rust-fs-core "$URL" main
-[ "$status" -eq 0 ] || bad "the worktree's second run failed: $out"
-case "$out" in
-    *"at or ahead of"*) ok ;;
-    *) bad "a worktree's sibling already at the pin was moved: $out" ;;
-esac
+[ "$status" -eq 0 ] || bad "the move to the pin failed: $out"
+[ "$(sha "$SHARED")" = "$(sha "$REMOTE")" ] &&
+    ok || bad "the shared sibling did not follow the pin"
 run "$CALLER" rust-fs-core "$URL" main
 [ "$status" -eq 0 ] || bad "the main checkout's second run failed: $out"
 grep -q 'fast-forwarded\|at or ahead' <<<"$out" &&
-    ok || bad "the main checkout's sibling did not follow the pin: $out"
+    ok || bad "the shared sibling did not follow the pin: $out"
+
+# 5. A checkout at or ahead is left alone, on whatever branch it is.
+run "$CALLER" rust-fs-core "$URL" main
+[ "$status" -eq 0 ] || bad "the third run failed: $out"
+case "$out" in
+    *"at or ahead of"*) ok ;;
+    *) bad "a checkout already at the pin was moved: $out" ;;
+esac
+
+# The shared checkout has a worktree of its own, which is the shape a
+# worker uses for another ref of it: the refusals below name it.
+CORE_WT="$SANDBOX/core-worktree"
+git -C "$SHARED" worktree add -q -b probe "$CORE_WT"
 
 # 6. A dirty checkout is refused, and nothing moves.
-printf 'uncommitted\n' > "$WT/.siblings/rust-fs-core/scratch.txt"
+printf 'uncommitted\n' > "$SHARED/scratch.txt"
+before="$(sha "$SHARED")"
 run "$WT" rust-fs-core "$URL" main
 [ "$status" -ne 0 ] && ok || bad "a dirty checkout was moved"
 grep -q 'uncommitted changes' <<<"$out" &&
     ok || bad "a dirty checkout's refusal does not name the changes: $out"
-[ -e "$WT/.siblings/rust-fs-core/scratch.txt" ] &&
-    ok || bad "the refusal lost the uncommitted file"
-rm -f "$WT/.siblings/rust-fs-core/scratch.txt"
-
-# 7. A directory that is not ignored is refused before a repository goes in.
-PLAIN="$SANDBOX/plain"
-git init -q -b main "$PLAIN"
-printf 'target/\n' > "$PLAIN/.gitignore"
-git -C "$PLAIN" add .gitignore
-git -C "$PLAIN" commit -q -m one
-UNIGNORED="$SANDBOX/unignored"
-git -C "$PLAIN" worktree add -q -b unignored "$UNIGNORED"
-run "$UNIGNORED" rust-fs-core "$URL" main
-[ "$status" -ne 0 ] && ok || bad "a worktree that does not ignore .siblings was accepted"
-grep -q "not ignored" <<<"$out" &&
-    ok || bad "the refusal does not say the directory is not ignored: $out"
-[ -e "$UNIGNORED/.siblings/rust-fs-core" ] &&
-    bad "a repository was put in a directory that is not ignored" ||
+grep -q 'git worktree list' <<<"$out" &&
+    bad "the refusal prints the worktree list's header: $out" ||
     ok
+grep -qF "$SHARED" <<<"$out" &&
+    ok || bad "the refusal does not name the checkout: $out"
+grep -qF "$CORE_WT" <<<"$out" &&
+    ok || bad "the refusal does not name the checkout's worktrees: $out"
+grep -q 'git worktree add' <<<"$out" &&
+    ok || bad "the refusal does not say a different ref is a git worktree add: $out"
+[ -e "$SHARED/scratch.txt" ] &&
+    ok || bad "the refusal lost the uncommitted file"
+[ "$(sha "$SHARED")" = "$before" ] &&
+    ok || bad "the refusal moved the checkout anyway"
+rm -f "$SHARED/scratch.txt"
+
+# 7. A checkout on another branch is refused, naming the branch and the
+#    worktree that owns it, and nothing is fetched or moved.
+git -C "$SHARED" checkout -q -b keep/other
+before="$(sha "$SHARED")"
+run "$WT" rust-fs-core "$URL" main
+[ "$status" -ne 0 ] && ok || bad "a checkout on another branch was accepted"
+grep -qF "keep/other" <<<"$out" &&
+    ok || bad "the refusal does not name the branch: $out"
+grep -qF "[keep/other]" <<<"$out" &&
+    ok || bad "the refusal does not name the worktree that owns it: $out"
+grep -qF "$CORE_WT" <<<"$out" &&
+    ok || bad "the refusal does not list the checkout's worktrees: $out"
+grep -q 'git worktree add' <<<"$out" &&
+    ok || bad "the refusal does not say a different ref is a git worktree add: $out"
+[ "$(sha "$SHARED")" = "$before" ] &&
+    ok || bad "the refusal moved the checkout anyway"
+[ "$(git -C "$SHARED" rev-parse --abbrev-ref HEAD)" = "keep/other" ] &&
+    ok || bad "the refusal changed the branch"
+git -C "$SHARED" checkout -q main
 
 # 8. --path names the place and makes nothing.
 run "$CALLER" --path rust-fs-core
-[ "$status" -eq 0 ] && [ "$out" = "$WORK/rust-fs-core" ] &&
-    ok || bad "--path does not name the main checkout's sibling: $out"
-run "$WT" --path rust-fs-core
-[ "$status" -eq 0 ] && [ "$out" = "$WT/.siblings/rust-fs-core" ] &&
-    ok || bad "--path does not name the worktree's sibling: $out"
+[ "$status" -eq 0 ] && [ "$out" = "$SHARED" ] &&
+    ok || bad "--path does not name the shared checkout: $out"
 FRESH="$SANDBOX/fresh"
 git -C "$CALLER" worktree add -q -b fresh "$FRESH"
 run "$FRESH" --path rust-fs-core
-[ "$status" -eq 0 ] && [ "$out" = "$FRESH/.siblings/rust-fs-core" ] &&
-    ok || bad "--path does not name a checkout that is not there: $out"
-[ -e "$FRESH/.siblings" ] &&
-    bad "--path made the directory" ||
-    ok
+[ "$status" -eq 0 ] && [ "$out" = "$SHARED" ] &&
+    ok || bad "--path from a worktree names something else: $out"
+[ ! -e "$FRESH/.siblings" ] &&
+    ok || bad "--path made a per-worktree copy"
 
-# 9. core.sh reads the worktree's copy before ../rust-fs-core.
-mkdir -p "$WT/.siblings/rust-fs-core/scripts"
-cat > "$WT/.siblings/rust-fs-core/scripts/siblings.sh" <<'FAKE'
+# 9. core.sh reads ../rust-fs-core, from a worktree as well as the main
+#    checkout: the one checkout, not a copy inside the worktree.
+mkdir -p "$SHARED/scripts"
+cat > "$SHARED/scripts/siblings.sh" <<'FAKE'
 #!/usr/bin/env bash
 echo "rust-fs-core-siblings 1"
 FAKE
@@ -187,9 +219,11 @@ cp "$REPO/scripts/core.sh" "$WT/scripts/core.sh"
 out="$(FS_CORE_CALLER="$WT" bash "$WT/scripts/core.sh" siblings --path rust-fs-core 2>&1)"
 status=$?
 [ "$status" -eq 0 ] && [ "$out" = "rust-fs-core-siblings 1" ] &&
-    ok || bad "core.sh did not run the worktree's own rust-fs-core: $out"
+    ok || bad "core.sh did not run ../rust-fs-core from a worktree: $out"
+rm -f "$SHARED/scripts/siblings.sh"
+rmdir "$SHARED/scripts" 2>/dev/null || true
 
 if [ "$fails" -eq 0 ]; then
-    echo "PASS  each worktree checks its path siblings out for itself"
+    echo "PASS  the sibling is one shared checkout, and a moved one is refused"
 fi
 exit $((fails > 0))
