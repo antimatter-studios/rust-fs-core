@@ -86,6 +86,10 @@ for sibling in "${siblings[@]}"; do
     # worktree, which is not the shared checkout.
     source="$(FS_CORE_CALLER="$CALLER" bash "$HERE/siblings.sh" --path "$sibling" 2>/dev/null || true)"
     [ -n "$source" ] || source="$CALLER/../$sibling"
+    # A caller that has not run `chore siblings` has only `../SIBLING`, beside
+    # itself, and this asks the shared checkout first. The fallback is what a
+    # tree that is not a git checkout -- a test's sandbox, a copy -- has.
+    [ -e "$source/.git" ] || source="$CALLER/../$sibling"
     [ -e "$source/.git" ] ||
         die "$sibling is not checked out at $source -- run 'chore siblings'."
     git -C "$source" rev-parse --verify --quiet HEAD >/dev/null ||

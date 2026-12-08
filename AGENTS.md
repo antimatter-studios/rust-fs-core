@@ -457,7 +457,9 @@ runs it against the calling repository:
   process that moves it -- or leaves work in it -- is the bug: a checkout
   on a branch other than main, or with uncommitted changes, is REFUSED with
   the branch and every worktree that could own it named, and nothing is
-  fetched or moved, because repairing around it would hide it. A
+  fetched or moved, because repairing around it would hide it. A caller that
+  is a directory INSIDE a checkout is refused too: git walks up, so its
+  sibling set would be the parent of this tree instead of its own. A
   per-worktree copy, `.siblings/NAME`, is not the answer either: it is
   outside git worktree management, uncleanable, and hundreds of them is the
   predictable end state. `scripts/core.sh stray-siblings NAME URL...` finds

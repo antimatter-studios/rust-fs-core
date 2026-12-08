@@ -89,6 +89,19 @@ run "$WT" --path rust-fs-core
 run "$CALLER" rust-fs-core "$URL" main
 [ "$status" -eq 0 ] || bad "the main checkout's run failed: $out"
 [ -e "$SHARED/.git" ] && ok || bad "the shared ../rust-fs-core was not made"
+
+# A directory INSIDE a checkout is not the caller: git walks up and answers
+# with the checkout above it, so the sibling set would be the parent of THIS
+# tree -- another machine's path -- and a staging run read the real sibling
+# instead of the sandbox's while the caller was the sandbox.
+INSIDE="$CALLER/inside"
+mkdir -p "$INSIDE"
+run "$INSIDE" --path rust-fs-core
+[ "$status" -ne 0 ] &&
+    ok || bad "a directory inside a checkout answered --path: $out"
+grep -q 'not the top of a git checkout' <<<"$out" &&
+    ok || bad "the refusal does not say the caller is not a checkout's top: $out"
+rmdir "$INSIDE"
 [ "$(sha "$SHARED")" = "$(sha "$REMOTE")" ] &&
     ok || bad "the shared sibling is not at the pinned ref"
 

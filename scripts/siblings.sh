@@ -86,6 +86,14 @@ CALLER="$(cd "$CALLER" && pwd)"
 # main tree, so every checkout of every crate agrees where that is.
 common="$(git -C "$CALLER" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ||
     die "$CALLER is not a git checkout."
+# A DIRECTORY INSIDE A CHECKOUT IS NOT THE CALLER. git walks up, so a caller
+# that is not a checkout at all answers with the one above it -- a caller under
+# this repository's tmp/, say -- and the sibling set would then be the parent
+# of THIS tree, which is another machine path entirely. The toplevel has to
+# be the caller itself.
+toplevel="$(git -C "$CALLER" rev-parse --show-toplevel 2>/dev/null || true)"
+[ "$toplevel" = "$CALLER" ] ||
+    die "$CALLER is not the top of a git checkout."
 MAIN="$(cd "$common/.." && pwd)"
 ROOT="$(dirname "$MAIN")"
 
