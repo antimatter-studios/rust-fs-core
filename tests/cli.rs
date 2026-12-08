@@ -73,7 +73,7 @@ fn check_run(_: &ArgMatches) -> Result<Outcome, CliError> {
 
 static FAMILY: Family = Family {
     repo: "rust-fs-demo",
-    crate_name: "am-fs-demo",
+    crate_name: "rust-fs-demo",
     version: "1.2.3",
     about: "Demo tools: work on a demo image without mounting it",
     install_hints: &[
@@ -206,7 +206,7 @@ fn every_name_answers_version_with_itself_the_crate_and_the_version() {
             let r = respond(&[name, flag]);
             assert_eq!(
                 r.stdout,
-                format!("{name} (am-fs-demo) 1.2.3\n"),
+                format!("{name} (rust-fs-demo) 1.2.3\n"),
                 "{name} {flag}"
             );
             assert_eq!((r.stderr.as_str(), r.code), ("", 0), "{name} {flag}");
@@ -214,7 +214,7 @@ fn every_name_answers_version_with_itself_the_crate_and_the_version() {
     }
     // Reached through the entry point, the tool still answers as itself.
     let r = respond(&["rust-fs-demo", "fsck", "--version"]);
-    assert_eq!(r.stdout, "fsck.demo (am-fs-demo) 1.2.3\n");
+    assert_eq!(r.stdout, "fsck.demo (rust-fs-demo) 1.2.3\n");
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn every_name_gets_a_man_page_in_its_section_and_each_subcommand_one_beside_it()
     let page = std::fs::read_to_string(share.join("man/man1/fs.demo.1")).unwrap();
     assert!(page.contains("Examples:"), "{page}");
     assert!(
-        page.contains("\"am-fs-demo 1.2.3\" rust-fs-demo"),
+        page.contains("\"rust-fs-demo 1.2.3\" rust-fs-demo"),
         "the title line: {page}"
     );
     // Not paged: a hidden subcommand, clap's `help`, the entry point's tool
@@ -694,7 +694,7 @@ mod on_path {
         for tool in FAMILY.tools {
             answering(
                 &dir.join(tool.name),
-                &format!("{} (am-fs-demo) 1.2.3", tool.name),
+                &format!("{} (rust-fs-demo) 1.2.3", tool.name),
             );
         }
         dir
@@ -719,14 +719,14 @@ mod on_path {
         assert_eq!(outcome.code, 0, "{}", json(&outcome));
         let report = json(&outcome);
         assert!(report.contains("\"ok\": true"), "{report}");
-        assert!(report.contains("\"crate\": \"am-fs-demo\""), "{report}");
+        assert!(report.contains("\"crate\": \"rust-fs-demo\""), "{report}");
         assert!(!report.contains("\"fix\": \""), "{report}");
         assert!(
             outcome
                 .text
                 .as_deref()
                 .unwrap()
-                .ends_with("every tool is am-fs-demo 1.2.3"),
+                .ends_with("every tool is rust-fs-demo 1.2.3"),
             "{:?}",
             outcome.text
         );
@@ -773,7 +773,7 @@ mod on_path {
             )),
             "{fix}"
         );
-        assert!(fix.contains("is not am-fs-demo's fs.demo"), "{fix}");
+        assert!(fix.contains("is not rust-fs-demo's fs.demo"), "{fix}");
         // The other name is ours and says nothing.
         assert_eq!(finding(&findings, "fsck.demo").status, doctor::Status::Ours);
     }
@@ -798,7 +798,7 @@ mod on_path {
     fn our_name_under_another_tools_answer_is_foreign() {
         // Our crate and version, but it says it is a different tool.
         let dir = scratch("wrong-tool");
-        answering(&dir.join("fs.demo"), "fsck.demo (am-fs-demo) 1.2.3");
+        answering(&dir.join("fs.demo"), "fsck.demo (rust-fs-demo) 1.2.3");
         let f = finding(
             &doctor::diagnose_path(&FAMILY, &path_of(&[&dir])),
             "fs.demo",
@@ -813,7 +813,7 @@ mod on_path {
         let dir = scratch("slow");
         script(
             &dir.join("fs.demo"),
-            "sleep 10\necho 'fs.demo (am-fs-demo) 0.0.1'",
+            "sleep 10\necho 'fs.demo (rust-fs-demo) 0.0.1'",
         );
         let f = finding(
             &doctor::diagnose_path(&FAMILY, &path_of(&[&dir])),
@@ -825,13 +825,13 @@ mod on_path {
     #[test]
     fn our_program_at_another_version_is_stale() {
         let old = scratch("stale");
-        answering(&old.join("fs.demo"), "fs.demo (am-fs-demo) 0.0.1");
+        answering(&old.join("fs.demo"), "fs.demo (rust-fs-demo) 0.0.1");
         let f = finding(
             &doctor::diagnose_path(&FAMILY, &path_of(&[&old])),
             "fs.demo",
         );
         assert_eq!(f.status, doctor::Status::Stale);
-        assert!(f.fix.unwrap().contains("is am-fs-demo 0.0.1, not 1.2.3"));
+        assert!(f.fix.unwrap().contains("is rust-fs-demo 0.0.1, not 1.2.3"));
     }
 
     #[test]
@@ -848,7 +848,7 @@ mod on_path {
         );
         assert_eq!(f.formula.as_deref(), Some("other-fs-tools"));
         assert!(f.fix.unwrap().starts_with(&format!(
-            "{} is not am-fs-demo's fs.demo: `brew unlink other-fs-tools`, or ",
+            "{} is not rust-fs-demo's fs.demo: `brew unlink other-fs-tools`, or ",
             bin.join("fs.demo").display()
         )));
         assert_eq!(
@@ -863,7 +863,7 @@ mod on_path {
         let dir = scratch("not-executable");
         std::fs::write(
             dir.join("fs.demo"),
-            "#!/bin/sh\necho 'fs.demo (am-fs-demo) 1.2.3'\n",
+            "#!/bin/sh\necho 'fs.demo (rust-fs-demo) 1.2.3'\n",
         )
         .unwrap();
         std::fs::create_dir_all(dir.join("fsck.demo")).unwrap();
@@ -906,14 +906,14 @@ mod on_path {
         let dir = scratch("chatty");
         script(
             &dir.join("fs.demo"),
-            "echo 'fs.demo (am-fs-demo) 1.2.3'\nhead -c 1048576 /dev/zero",
+            "echo 'fs.demo (rust-fs-demo) 1.2.3'\nhead -c 1048576 /dev/zero",
         );
         let f = finding(
             &doctor::diagnose_path(&FAMILY, &path_of(&[&dir])),
             "fs.demo",
         );
         assert_eq!(f.status, doctor::Status::Ours, "{f:?}");
-        assert_eq!(f.version.as_deref(), Some("fs.demo (am-fs-demo) 1.2.3"));
+        assert_eq!(f.version.as_deref(), Some("fs.demo (rust-fs-demo) 1.2.3"));
     }
 
     /// Linux refuses to run a file some process still holds open for
@@ -927,7 +927,7 @@ mod on_path {
     fn a_program_still_open_for_writing_is_asked_again() {
         let dir = scratch("busy");
         let path = dir.join("fs.demo");
-        answering(&path, "fs.demo (am-fs-demo) 1.2.3");
+        answering(&path, "fs.demo (rust-fs-demo) 1.2.3");
         let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         let closer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(200));

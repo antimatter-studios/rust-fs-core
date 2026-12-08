@@ -117,7 +117,7 @@ struct Node {
 ///
 /// The capacities that matter are already past the knee, which is what
 /// ruled out the other candidate fix of documenting a ceiling:
-/// `am-fs-erofs` defaults to 512 metadata blocks, and one 3 MiB file
+/// `rust-fs-erofs` defaults to 512 metadata blocks, and one 3 MiB file
 /// read there touches 768 blocks -- about a millisecond of pure
 /// scanning to deliver bytes already in memory.
 ///
@@ -743,7 +743,7 @@ impl BlockRead for CachingDevice {
     /// reads of bytes it was already holding.
     ///
     /// The drivers almost never read a whole block. Measured on
-    /// `am-fs-xfs` against a fixture with a 4096-byte block size, the
+    /// `rust-fs-xfs` against a fixture with a 4096-byte block size, the
     /// average read during a directory walk was **1040 bytes**: inodes
     /// are read at inode size and group headers at sector size, so
     /// roughly three quarters of reads missed by construction.
@@ -1220,7 +1220,7 @@ mod tests {
 
     /// A device smaller than one block still reads.
     ///
-    /// THE CASE THAT BROKE. `am-fs-squashfs` declares a block size from
+    /// THE CASE THAT BROKE. `rust-fs-squashfs` declares a block size from
     /// the archive's superblock -- 128 KiB is the usual -- and a small
     /// image is a few kilobytes whole. Fetching "the block at zero"
     /// asked the device for 128 KiB it did not have, which is an error

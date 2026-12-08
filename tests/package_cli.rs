@@ -41,7 +41,7 @@ fn printed(output: &Output) -> String {
     )
 }
 
-const CRATE: &str = "am-fs-example";
+const CRATE: &str = "rust-fs-example";
 const REPO: &str = "rust-fs-example";
 
 /// The manifest an erofs-shaped repository writes: two dotted names, one in
@@ -72,7 +72,7 @@ impl Default for Stub {
         Stub {
             names: "mkfs.example fs.example",
             // A page per name in its section, and one per subcommand beside
-            // it, as am-fs-core's `cli` module writes them.
+            // it, as rust-fs-core's `cli` module writes them.
             pages: "mkfs.example:8 fs.example:1 fs.example-ls:1 rust-fs-example:1 rust-fs-example-doctor:1",
             completions: "mkfs.example fs.example rust-fs-example",
             stray: "",
@@ -384,7 +384,7 @@ fn a_good_build_is_exactly_the_install_prefix() {
     let tarball = run.tarball();
     assert_eq!(
         tarball.file_name().unwrap(),
-        "am-fs-example-9.9.9-darwin-arm64.tar.gz",
+        "rust-fs-example-9.9.9-darwin-arm64.tar.gz",
         "the tarball is <crate>-<version>-<label>.tar.gz"
     );
     assert_eq!(
@@ -473,7 +473,7 @@ fn a_windows_build_is_a_zip_of_copies_not_symlinks() {
         let zip = run.tarball();
         assert_eq!(
             zip.file_name().unwrap().to_string_lossy(),
-            format!("am-fs-example-9.9.9-{label}.zip"),
+            format!("rust-fs-example-9.9.9-{label}.zip"),
             "the asset is <crate>-<version>-<label>.zip"
         );
         assert_eq!(run.tarballs().len(), 1, "a zip and no tarball beside it");
@@ -605,7 +605,7 @@ export FS_CORE_CRLF_PYTHON_ACTIVE=1
     let zip = run.tarball();
     assert_eq!(
         zip.file_name().unwrap().to_string_lossy(),
-        "am-fs-example-9.9.9-windows-x86_64.zip"
+        "rust-fs-example-9.9.9-windows-x86_64.zip"
     );
     assert!(
         zip_members(&zip).contains(&"bin/fs.example.exe".to_string()),
@@ -620,7 +620,7 @@ export FS_CORE_CRLF_PYTHON_ACTIVE=1
 #[test]
 fn a_wrong_windows_build_is_refused_and_leaves_no_zip() {
     let caller = Caller::new("windows-refused");
-    let stale = "am-fs-example-9.9.9-windows-x86_64.zip";
+    let stale = "rust-fs-example-9.9.9-windows-x86_64.zip";
     let exe = format!("{REPO}.exe");
     let mut results = Vec::new();
     let cases: Vec<(&str, Stub, &str)> = vec![
@@ -632,7 +632,7 @@ fn a_wrong_windows_build_is_refused_and_leaves_no_zip() {
         (
             "a binary reporting a version other than the tag's",
             Stub { version: "1.0.0", ..Stub::default() },
-            "--version says 'rust-fs-example (am-fs-example) 1.0.0', expected 'rust-fs-example (am-fs-example) 9.9.9'",
+            "--version says 'rust-fs-example (rust-fs-example) 1.0.0', expected 'rust-fs-example (rust-fs-example) 9.9.9'",
         ),
     ];
     for (i, (case, stub, why)) in cases.into_iter().enumerate() {
@@ -691,7 +691,7 @@ fn what_ships_is_read_from_the_callers_manifest() {
     let tarball = run.tarball();
     assert_eq!(
         tarball.file_name().unwrap(),
-        "am-fs-example-1.2.3-rc.1-linux-x86_64.tar.gz"
+        "rust-fs-example-1.2.3-rc.1-linux-x86_64.tar.gz"
     );
     assert_eq!(
         members(&tarball),
@@ -757,7 +757,7 @@ fn the_order_and_locale_the_names_arrive_in_do_not_matter() {
 #[test]
 fn each_way_a_build_can_be_wrong_is_refused_and_leaves_no_tarball() {
     let caller = Caller::new("refused");
-    let stale = "am-fs-example-9.9.9-darwin-arm64.tar.gz";
+    let stale = "rust-fs-example-9.9.9-darwin-arm64.tar.gz";
     let good = Stub::default();
     let cases: Vec<(&str, Stub, &str)> = vec![
         (
@@ -793,7 +793,7 @@ fn each_way_a_build_can_be_wrong_is_refused_and_leaves_no_tarball() {
         (
             "a binary reporting a version other than the tag's",
             Stub { version: "1.0.0", ..good.clone() },
-            "--version says 'rust-fs-example (am-fs-example) 1.0.0', expected 'rust-fs-example (am-fs-example) 9.9.9'",
+            "--version says 'rust-fs-example (rust-fs-example) 1.0.0', expected 'rust-fs-example (rust-fs-example) 9.9.9'",
         ),
         (
             "a binary that writes no page for one name",
@@ -857,7 +857,7 @@ type Spoil = dyn Fn(&Caller);
 #[test]
 fn the_callers_caveats_and_licences_are_checked() {
     let mut results = Vec::new();
-    let stale = "am-fs-example-9.9.9-darwin-arm64.tar.gz";
+    let stale = "rust-fs-example-9.9.9-darwin-arm64.tar.gz";
     let cases: [(&str, &Spoil, &str); 4] = [
         (
             "missing CAVEATS",
@@ -1005,7 +1005,7 @@ fn a_working_directory_that_cannot_be_made_leaves_no_tarball() {
     );
     let run = caller.package(
         &["9.9.9", "darwin-arm64"],
-        "am-fs-example-9.9.9-darwin-arm64.tar.gz",
+        "rust-fs-example-9.9.9-darwin-arm64.tar.gz",
         &[("PATH", path)],
     );
     all_ok(vec![run.refused(
