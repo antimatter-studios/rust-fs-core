@@ -58,13 +58,13 @@ jobs:
     outputs:
       code: ${{ steps.c.outputs.code }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Classify the change
         id: c
         env:
@@ -130,11 +130,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-linux-gate.outputs.runner }}
     steps:
+      - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
       - name: Ensure the C toolchain is installed
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -192,11 +192,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-macos-gate.outputs.runner }}
     steps:
+      - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -317,11 +317,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-windows-gate.outputs.runner }}
     steps:
+      - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -438,11 +438,11 @@ jobs:
     needs: fmt-gate
     runs-on: ${{ needs.fmt-gate.outputs.runner }}
     steps:
+      - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
       - name: Ensure the C toolchain is installed
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -500,11 +500,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.coverage-gate.outputs.runner }}
     steps:
+      - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
       - name: Ensure the C toolchain is installed
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -620,11 +620,11 @@ jobs:
       # from rust-toolchain.toml for every step in this job.
       RUSTUP_TOOLCHAIN: "1.89.0"
     steps:
+      - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
       - name: Ensure the C toolchain is installed
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -679,11 +679,11 @@ jobs:
       # the answer -- which items broke -- so it is printed in full.
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
+      - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v4
       - name: Ensure the C toolchain is installed
         if: runner.os == 'Linux'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential

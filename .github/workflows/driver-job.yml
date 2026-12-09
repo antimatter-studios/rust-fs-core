@@ -276,13 +276,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # One copy of the asset naming, in the newest release: a version input is
       # a number every consumer wrote down and then forgot (chore#52).
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
@@ -366,13 +366,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -455,13 +455,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -575,13 +575,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -779,13 +779,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -872,13 +872,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -998,13 +998,13 @@ jobs:
       # here, or `ln -s` copies the file.
       MSYS: winsymlinks:nativestrict
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # The ref the caller pins, cloned rather than installed: the scripts below
       # are core's, run in place from the sibling, and this leg has no chore to
       # check it out from the caller's chores.yml.
@@ -1104,13 +1104,13 @@ jobs:
       CARGO_SEMVER_CHECKS_VERSION: "0.50.0"
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes

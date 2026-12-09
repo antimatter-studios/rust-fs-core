@@ -32,11 +32,11 @@ jobs:
     env:
       AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
     steps:
+      - uses: actions/checkout@v5
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@v5
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via sudo build-essential
@@ -161,13 +161,13 @@ jobs:
       attestations: write
       contents: write
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via sudo build-essential

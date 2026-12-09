@@ -37,10 +37,6 @@ jobs:
     env:
       FLTH_VM_GUEST: debian-13
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - uses: actions/checkout@v4
         with:
           repository: antimatter-studios/fs-linux-test-harness
@@ -49,6 +45,10 @@ jobs:
           ref: e33b5cc4739a261a8fd2d6914902aacee6b3b438
           path: .box-harness
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Read the pinned box cache key
         id: box
         run: |
