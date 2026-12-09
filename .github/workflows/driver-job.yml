@@ -279,6 +279,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # One copy of the asset naming, in the newest release: a version input is
       # a number every consumer wrote down and then forgot (chore#52).
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
@@ -351,6 +355,11 @@ jobs:
   # `chore lint`: rustfmt and clippy, and rust-fs-core's static gate rules. It
   # needs no fixture, no tool and no VM, so it is a job rather than a step in
   # three of them.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
   lint:
     if: inputs.job == 'lint'
     name: lint (fmt, clippy, the gate's own rules)
@@ -360,6 +369,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -431,6 +444,11 @@ jobs:
   # `chore fixtures` here would make a set nothing downloads, and a call that
   # named this job would pass having tested nothing. `refuse-fixtures` fails
   # that call instead of hiding it.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
   fixtures:
     if: inputs.job == 'fixtures' && inputs.fixtures
     name: fixtures (harness VM, x86_64 KVM)
@@ -440,6 +458,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -540,6 +562,11 @@ jobs:
   # `test:oracle`), and a name this file invented would be a vocabulary none
   # of them reads. `third-implementation-command` runs after them in the
   # `oracle` shape, where the guest is already up and the tool is staged.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
   test:
     if: >-
       inputs.job == 'images' || inputs.job == 'oracle' ||
@@ -551,6 +578,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -704,6 +735,11 @@ jobs:
   # runs the `test` job above; this job exists to fail a call that names it on a
   # driver that has no kernel tier (bcachefs's module is out of tree), rather
   # than skipping a task that does not exist and reading as a pass.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
   refuse-kernel:
     if: inputs.job == 'kernel' && !inputs.kernel-tier
     name: refuse a kernel tier this caller does not have
@@ -746,6 +782,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -821,6 +861,11 @@ jobs:
   # The release tarball is not packaged here. `release-cli.yml` is the one place
   # that packages it for a release, and it checks the layout there; a second
   # packaging here would be a second place for the names to disagree.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
   cli:
     if: inputs.job == 'cli' && !inputs.windows
     name: cli (the installed tools, on PATH)
@@ -830,6 +875,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -929,6 +978,11 @@ jobs:
   # a Windows user unpacks it (#185). The library is linked statically, because
   # a binary that imports VCRUNTIME140.dll passes on a runner that has it and
   # fails to start on a clean Windows install (#411).
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
   cli-windows:
     if: inputs.job == 'cli' && inputs.windows
     name: cli (Windows, the release zip's tools on PATH)
@@ -947,6 +1001,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # The ref the caller pins, cloned rather than installed: the scripts below
       # are core's, run in place from the sibling, and this leg has no chore to
       # check it out from the caller's chores.yml.
@@ -1029,6 +1087,11 @@ jobs:
   # `scripts/tier.sh` at 40 lines / 4,000 bytes, so this job adds no second
   # budget. The failure tail is printed in full instead, because here the tail
   # IS the answer: which items broke.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
   semver:
     if: inputs.job == 'semver'
     name: semver (public API against crates.io)
@@ -1044,6 +1107,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # FOLLOWED AT `latest`, a tag a release moves by itself: no commit is
       # named here, so this line never needs a bump. A release's push is
       # what re-points the tag (`.github/workflows/latest.yml`, which takes
@@ -1108,3 +1175,8 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096

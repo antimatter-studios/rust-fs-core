@@ -15,6 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: {fetch-depth: 0, persist-credentials: false}
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           stable='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
@@ -25,3 +29,8 @@ jobs:
           git tag -f latest "$GITHUB_SHA"
           git push --force origin refs/tags/latest ||
             { git push origin :refs/tags/latest && git push origin refs/tags/latest; }
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
