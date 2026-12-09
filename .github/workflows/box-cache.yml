@@ -45,10 +45,6 @@ jobs:
           ref: e33b5cc4739a261a8fd2d6914902aacee6b3b438
           path: .box-harness
           persist-credentials: false
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - name: Read the pinned box cache key
         id: box
         run: |
@@ -75,8 +71,3 @@ jobs:
         with:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.box.outputs.key }}
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: steps.lookup.outputs.cache-hit != 'true' && !cancelled()
-        run: bash scripts/report-peak-memory.sh

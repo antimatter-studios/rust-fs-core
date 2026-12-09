@@ -27,8 +27,14 @@ for path in sorted(glob.glob('.github/workflows/*.yml')):
         if 'uses' in job:
             continue
         steps=job.get('steps') or []
-        # The scripts come from the checkout: without one there is nothing to run.
-        if not any(str(step.get('uses','')).startswith('actions/checkout') for step in steps):
+        # The scripts come from a checkout of THIS repository: a job that
+        # checks another one out (the harness, into .box-harness) has none of
+        # them, and is measured where the work it is proving runs.
+        if not any(
+            str(step.get('uses','')).startswith('actions/checkout')
+            and 'repository' not in step.get('with', {})
+            for step in steps
+        ):
             continue
 
         text=' '.join(str(step.get('run','')) + ' ' + str(step.get('name','')) for step in steps)
