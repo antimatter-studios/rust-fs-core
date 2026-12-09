@@ -133,9 +133,9 @@ jobs:
       - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
 
   publish-gate:
     needs: test
@@ -260,6 +260,6 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" target/package/*.crate --clobber
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096

@@ -107,6 +107,6 @@ jobs:
           retention-days: 90
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096

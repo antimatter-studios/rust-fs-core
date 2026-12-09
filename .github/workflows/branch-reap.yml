@@ -62,10 +62,6 @@ jobs:
       contents: write
       pull-requests: read
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       # A job holding a write token runs only actions fixed by commit, and
       # leaves no token on disk (tests/scripts/test-write-jobs-pinned.sh).
       - name: rust-fs-core's branch-reap.sh, at the pinned tag
@@ -91,8 +87,3 @@ jobs:
           MERGED: ${{ github.event.pull_request.head.sha }}
           PR: ${{ github.event.pull_request.number }}
         run: bash rust-fs-core/scripts/branch-reap.sh "$REPO" "$BRANCH" "$MERGED" "$PR"
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh

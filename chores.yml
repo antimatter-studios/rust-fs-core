@@ -304,7 +304,7 @@ tasks:
     # of every job that checks the repository out.
     cmds:
       - scripts/job-memory.sh start
-      - bash scripts/report-peak-memory.sh
+      - scripts/job-memory.sh report 4096
 
   check:build:
     desc: Build every target with the default features, as CI's test jobs do
