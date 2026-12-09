@@ -50,9 +50,16 @@ fi
 
 # The workspace's own size, which a job that wrote a 3 GiB fixture tree
 # shows in and a job that read nothing does not.
+#
+# `du -sk`, NOT `-b`: macOS's du has no -b and exits 64, and with
+# `set -o pipefail` that failed the whole step before it printed.
 held=
 if [[ -n "${GITHUB_WORKSPACE:-}" && -d "$GITHUB_WORKSPACE" ]]; then
-    held="$(du -sb "$GITHUB_WORKSPACE" 2>/dev/null | cut -f1)"
+    kib="$(du -sk "$GITHUB_WORKSPACE" 2>/dev/null | cut -f1)" || kib=
+    case "$kib" in
+        '' | *[!0-9]*) ;;
+        *) held="$((kib * 1024))" ;;
+    esac
 fi
 
 printf '%s: cgroup peak memory %s; read %d bytes; wrote %d bytes; workspace %s bytes\n' \
