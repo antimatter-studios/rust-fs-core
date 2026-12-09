@@ -295,7 +295,16 @@ tasks:
         --not-covered "test / macos-latest"
         --not-covered "test / windows-latest"
         lint check:ci-gate check:release-gate test:scripts check:build check:package test:debug
-        check:doc coverage check:msrv check:semver
+        check:doc coverage check:msrv check:semver resources
+
+  resources:
+    desc: Report what this machine held, memory and disk, as a CI job does
+    # tests/scripts/test-prove-covers-ci.sh: every Linux job's run line is a
+    # command one of these tasks runs, and the sampler and report are steps
+    # of every job that checks the repository out.
+    cmds:
+      - scripts/job-memory.sh start
+      - bash scripts/report-peak-memory.sh
 
   check:build:
     desc: Build every target with the default features, as CI's test jobs do

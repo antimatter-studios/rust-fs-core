@@ -78,5 +78,5 @@ jobs:
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
-        if: ${{ !cancelled() }}
+        if: steps.lookup.outputs.cache-hit != 'true' && !cancelled()
         run: bash scripts/report-peak-memory.sh
