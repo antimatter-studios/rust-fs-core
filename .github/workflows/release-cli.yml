@@ -79,8 +79,17 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick macos-arm64
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   package-darwin-arm64:
     name: package the tools (darwin-arm64)
@@ -89,6 +98,10 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-darwin-arm64-gate.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -186,6 +199,11 @@ jobs:
           path: ${{ steps.pack.outputs.tarball }}
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   package-linux-x86_64-gate:
     runs-on: antimatter-vps-gate
@@ -193,8 +211,17 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   package-linux-x86_64:
     name: package the tools (linux-x86_64)
@@ -203,6 +230,10 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-linux-x86_64-gate.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -308,6 +339,11 @@ jobs:
           path: ${{ steps.pack.outputs.tarball }}
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   package-windows-x86_64-gate:
     if: inputs.windows
@@ -316,8 +352,17 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick windows-x64
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   package-windows-x86_64:
     name: package the tools (windows-x86_64)
@@ -327,6 +372,10 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-windows-x86_64-gate.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -424,6 +473,11 @@ jobs:
           path: ${{ steps.pack.outputs.tarball }}
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   package-windows-arm64-gate:
     if: inputs.windows
@@ -432,8 +486,17 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick windows-arm64
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   package-windows-arm64:
     name: package the tools (windows-arm64)
@@ -443,6 +506,10 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-windows-arm64-gate.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -540,6 +607,11 @@ jobs:
           path: ${{ steps.pack.outputs.tarball }}
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   attach-gate:
     needs: [package-darwin-arm64, package-linux-x86_64, package-windows-x86_64, package-windows-arm64]
@@ -550,12 +622,21 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
 
   # The only job with a write grant, and it checks nothing out and builds
   # nothing: it downloads the legs' tarballs, attests their provenance, and
   # hands them to `gh`.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   attach:
     name: attest and attach the tools
     needs: [package-darwin-arm64, package-linux-x86_64, package-windows-x86_64, package-windows-arm64, attach-gate]
@@ -568,6 +649,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: collect every leg's tarball
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -614,3 +699,8 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes/release-notes.md
           fi
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh

@@ -257,6 +257,10 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Say what this file has
         env:
           JOB: ${{ inputs.job }}
@@ -270,12 +274,21 @@ jobs:
   # the debug profile that traps an arithmetic overflow. `chore lint` is its own
   # job below, because it ran in three jobs per run in five drivers (audit
   # item 18) and it answers in seconds.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   unit:
     if: inputs.job == 'unit'
     name: unit (no tools, no fixtures)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -351,12 +364,21 @@ jobs:
   # `chore lint`: rustfmt and clippy, and rust-fs-core's static gate rules. It
   # needs no fixture, no tool and no VM, so it is a job rather than a step in
   # three of them.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   lint:
     if: inputs.job == 'lint'
     name: lint (fmt, clippy, the gate's own rules)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -431,12 +453,21 @@ jobs:
   # `chore fixtures` here would make a set nothing downloads, and a call that
   # named this job would pass having tested nothing. `refuse-fixtures` fails
   # that call instead of hiding it.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   fixtures:
     if: inputs.job == 'fixtures' && inputs.fixtures
     name: fixtures (harness VM, x86_64 KVM)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -540,6 +571,11 @@ jobs:
   # `test:oracle`), and a name this file invented would be a vocabulary none
   # of them reads. `third-implementation-command` runs after them in the
   # `oracle` shape, where the guest is already up and the tool is staged.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   test:
     if: >-
       inputs.job == 'images' || inputs.job == 'oracle' ||
@@ -548,6 +584,10 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -704,12 +744,21 @@ jobs:
   # runs the `test` job above; this job exists to fail a call that names it on a
   # driver that has no kernel tier (bcachefs's module is out of tree), rather
   # than skipping a task that does not exist and reading as a pass.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   refuse-kernel:
     if: inputs.job == 'kernel' && !inputs.kernel-tier
     name: refuse a kernel tier this caller does not have
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Say why
         run: |
           echo "::error::this call names the kernel tier and kernel-tier is" \
@@ -721,12 +770,21 @@ jobs:
   # jobs to read, and a call that names this job anyway would otherwise pass
   # having uploaded nothing: squashfs's images are made by the job that reads
   # them, not handed from this one.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   refuse-fixtures:
     if: inputs.job == 'fixtures' && !inputs.fixtures
     name: refuse a fixtures job this caller does not have
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Say why
         run: |
           echo "::error::this call names the fixtures job and fixtures is" \
@@ -737,12 +795,21 @@ jobs:
   # answers. The whole suite is NOT compiled and run in the guest: every test it
   # would run already runs in the jobs above, so a second in-guest run repeated
   # them. This one job is what notices the in-guest path itself rotting.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   guest-smoke:
     if: inputs.job == 'guest-smoke'
     name: guest smoke (the guest boots and its tooling answers)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -821,12 +888,21 @@ jobs:
   # The release tarball is not packaged here. `release-cli.yml` is the one place
   # that packages it for a release, and it checks the layout there; a second
   # packaging here would be a second place for the names to disagree.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   cli:
     if: inputs.job == 'cli' && !inputs.windows
     name: cli (the installed tools, on PATH)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -929,6 +1005,11 @@ jobs:
   # a Windows user unpacks it (#185). The library is linked statically, because
   # a binary that imports VCRUNTIME140.dll passes on a runner that has it and
   # fails to start on a clean Windows install (#411).
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   cli-windows:
     if: inputs.job == 'cli' && inputs.windows
     name: cli (Windows, the release zip's tools on PATH)
@@ -944,6 +1025,10 @@ jobs:
       # here, or `ln -s` copies the file.
       MSYS: winsymlinks:nativestrict
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -1029,6 +1114,11 @@ jobs:
   # `scripts/tier.sh` at 40 lines / 4,000 bytes, so this job adds no second
   # budget. The failure tail is printed in full instead, because here the tail
   # IS the answer: which items broke.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
   semver:
     if: inputs.job == 'semver'
     name: semver (public API against crates.io)
@@ -1041,6 +1131,10 @@ jobs:
       CARGO_SEMVER_CHECKS_VERSION: "0.50.0"
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -1108,3 +1202,8 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
           retention-days: 7
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Report what the job held
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
