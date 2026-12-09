@@ -9,8 +9,11 @@
 # can actually offer.
 set -euo pipefail
 
-group=$(awk -F: '$1 == "0" && $2 == "" { print $3; exit }' /proc/self/cgroup)
-read -r root mount < <(awk '/ - cgroup2 / { print $4, $5; exit }' /proc/self/mountinfo) || true
+# A host with no cgroup v2 (Windows, or a runner without it) has no
+# /proc/self/cgroup either, and awk exits 2: the figure is unknown, not a
+# failed job, so this asks and does not require.
+group=$(awk -F: '$1 == "0" && $2 == "" { print $3; exit }' /proc/self/cgroup 2>/dev/null || true)
+read -r root mount < <(awk '/ - cgroup2 / { print $4, $5; exit }' /proc/self/mountinfo 2>/dev/null) || true
 
 peak=unknown
 relative=
