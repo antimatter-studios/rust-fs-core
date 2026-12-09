@@ -47,17 +47,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   changes:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -130,17 +121,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   test-linux:
     name: test / ubuntu-latest
@@ -201,17 +183,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick macos-arm64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   test-macos:
     name: test / macos-latest
@@ -335,17 +308,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick windows-x64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   test-windows:
     name: test / windows-latest
@@ -465,17 +429,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   fmt:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -536,17 +491,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64-kvm
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   coverage:
     name: coverage
@@ -658,17 +604,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   msrv:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -721,17 +658,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   semver:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -793,17 +721,8 @@ jobs:
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - id: pick
         run: runner-gate pick linux-x64
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   ci-ok:
     name: ci-ok
@@ -824,10 +743,6 @@ jobs:
     needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - name: Every job ran and succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
@@ -844,8 +759,3 @@ jobs:
             exit 1
           fi
           echo "all required jobs succeeded"
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh

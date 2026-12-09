@@ -257,10 +257,6 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - name: Say what this file has
         env:
           JOB: ${{ inputs.job }}
@@ -274,11 +270,6 @@ jobs:
   # the debug profile that traps an arithmetic overflow. `chore lint` is its own
   # job below, because it ran in three jobs per run in five drivers (audit
   # item 18) and it answers in seconds.
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
   unit:
     if: inputs.job == 'unit'
     name: unit (no tools, no fixtures)
@@ -755,10 +746,6 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - name: Say why
         run: |
           echo "::error::this call names the kernel tier and kernel-tier is" \
@@ -770,21 +757,12 @@ jobs:
   # jobs to read, and a call that names this job anyway would otherwise pass
   # having uploaded nothing: squashfs's images are made by the job that reads
   # them, not handed from this one.
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
   refuse-fixtures:
     if: inputs.job == 'fixtures' && !inputs.fixtures
     name: refuse a fixtures job this caller does not have
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 1
     steps:
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       - name: Say why
         run: |
           echo "::error::this call names the fixtures job and fixtures is" \
@@ -795,11 +773,6 @@ jobs:
   # answers. The whole suite is NOT compiled and run in the guest: every test it
   # would run already runs in the jobs above, so a second in-guest run repeated
   # them. This one job is what notices the in-guest path itself rotting.
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
   guest-smoke:
     if: inputs.job == 'guest-smoke'
     name: guest smoke (the guest boots and its tooling answers)
