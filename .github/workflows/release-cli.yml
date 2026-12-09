@@ -93,10 +93,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -114,6 +110,10 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: ../rust-fs-core/scripts/job-memory.sh start
 
       # From the sibling, like package-cli.sh: the checkout above is the
       # caller's, and a caller carries none of core's scripts.
@@ -194,7 +194,7 @@ jobs:
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
         if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+        run: bash ../rust-fs-core/scripts/report-peak-memory.sh
 
   package-linux-x86_64-gate:
     runs-on: antimatter-vps-gate
@@ -216,10 +216,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -237,6 +233,10 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: ../rust-fs-core/scripts/job-memory.sh start
 
       # From the sibling, like package-cli.sh: the checkout above is the
       # caller's, and a caller carries none of core's scripts.
@@ -325,7 +325,7 @@ jobs:
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
         if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+        run: bash ../rust-fs-core/scripts/report-peak-memory.sh
 
   package-windows-x86_64-gate:
     if: inputs.windows
@@ -349,10 +349,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -370,6 +366,10 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: ../rust-fs-core/scripts/job-memory.sh start
 
       # From the sibling, like package-cli.sh: the checkout above is the
       # caller's, and a caller carries none of core's scripts.
@@ -450,7 +450,7 @@ jobs:
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
         if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+        run: bash ../rust-fs-core/scripts/report-peak-memory.sh
 
   package-windows-arm64-gate:
     if: inputs.windows
@@ -474,10 +474,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
-      # step, and the report at the end stops it.
-      - name: Sample the memory the job holds
-        run: scripts/job-memory.sh start
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
         shell: bash
@@ -495,6 +491,10 @@ jobs:
         env:
           CORE_REF: ${{ inputs.core-ref }}
         run: git clone --depth 1 --branch "$CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: ../rust-fs-core/scripts/job-memory.sh start
 
       # From the sibling, like package-cli.sh: the checkout above is the
       # caller's, and a caller carries none of core's scripts.
@@ -575,7 +575,7 @@ jobs:
       # reading worth having is the one from the run that went wrong.
       - name: Report what the job held
         if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+        run: bash ../rust-fs-core/scripts/report-peak-memory.sh
 
   attach-gate:
     needs: [package-darwin-arm64, package-linux-x86_64, package-windows-x86_64, package-windows-arm64]
