@@ -294,7 +294,7 @@ tasks:
         bash scripts/prove.sh
         --not-covered "test / macos-latest"
         --not-covered "test / windows-latest"
-        lint check:ci-gate check:release-gate test:scripts check:build check:package test:debug
+        lint check:ci-gate check:release-gate check:dependencies test:scripts check:build check:package test:debug
         check:doc coverage check:msrv check:semver resources
 
   resources:
@@ -396,6 +396,14 @@ tasks:
     # so a fingerprint would call a stale answer up to date.
     cmds:
       - 'bash scripts/tier.sh semver semver 40 4000 -- bash scripts/core.sh semver-check'
+
+  check:dependencies:
+    desc: Cargo.lock holds the newest published release of every internal dependency
+    # The command ci.yml's `are-dependency-updated` job runs, so prove covers
+    # it on the host: a lockfile that is behind fails here with the cargo
+    # update that fixes it.
+    cmds:
+      - bash scripts/check-dependencies.sh
 
   test:scripts:
     desc: The shell tests (tests/scripts/*.sh), exactly as CI runs them
