@@ -44,6 +44,12 @@ if ! reaches_apt_directly "$work/workflows" >/dev/null; then
     exit 1
 fi
 export PATH="$work:$PATH" CALLS="$work/calls"
+# The list the script reads, and the copy it makes of it.
+mkdir -p "$work/source-list.d"
+printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\n' > "$work/source-list.d/ubuntu.sources"
+export APT_UBUNTU_SOURCES="$work/source-list.d/ubuntu.sources"
+# The directory the script writes its copy into, so the expected calls name it.
+export CI_PACKAGES_SOURCES_DIR="$work"
 
 cat > "$work/dpkg-query" <<'STUB'
 #!/usr/bin/env bash
@@ -74,8 +80,18 @@ cat > "$work/apt-get" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 echo "apt-get $*" >> "$CALLS"
-[[ "$1 $2" == '-o Acquire::Retries=3' ]] || exit 99
-case "$3" in
+# The Ubuntu-only source list and the https mirrors, then the retries: the same
+# three options on every call, so a plain `apt-get` cannot read a third-party
+# list (packages.microsoft.com answered 403, #1427).
+for want in '-o Dir::Etc::sourcelist=' '-o Dir::Etc::sourceparts=-' '-o Acquire::Retries=3'; do
+    [[ "$*" == *"$want"* ]] || exit 99
+done
+# THE VERB, not a fixed position: the options come before it now.
+verb=""
+for arg in "$@"; do
+    case "$arg" in update|install) verb="$arg"; break ;; esac
+done
+case "$verb" in
     update) exit "${UPDATE_RESULT:-0}" ;;
     install)
         [[ "${DEBIAN_FRONTEND:-}" == noninteractive ]] || exit 99
@@ -87,7 +103,7 @@ STUB
 chmod +x "$work/dpkg-query" "$work/wrap" "$work/sudo" "$work/apt-get"
 
 check() {
-    local expected_status="$1" expected_calls="$2" actual_status=0
+    local expected_status="$1" expected_calls="${2//@SOURCES@/$work/ubuntu.sources}" actual_status=0
     shift 2
     : > "$CALLS"
     bash "$repo/scripts/ci-ensure-packages.sh" "$@" 2>"$work/stderr" || actual_status=$?
@@ -105,30 +121,30 @@ export RUNNER_OS=Linux
 for runner in github-hosted self-hosted; do
     RUNNER_ENVIRONMENT="$runner" check 0 $'query perl\nquery build-essential' --via wrap perl build-essential
     RUNNER_ENVIRONMENT="$runner" check 0 \
-        $'query perl\nquery absent\nquery ripgrep\nwrap\napt-get -o Acquire::Retries=3 update\nwrap\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' \
+        $'query perl\nquery absent\nquery ripgrep\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends absent' \
         --via wrap perl absent ripgrep
 done
 toolchain_queries=$'query build-essential\nquery gcc\nquery g++\nquery make\nquery libc6-dev'
 RUNNER_ENVIRONMENT=github-hosted METAPACKAGE_MISSING=yes check 0 "$toolchain_queries" --via wrap build-essential
 RUNNER_ENVIRONMENT=self-hosted METAPACKAGE_MISSING=yes LIBC_DEV_MISSING=yes check 0 \
-    "$toolchain_queries"$'\nwrap\napt-get -o Acquire::Retries=3 update\nwrap\napt-get -o Acquire::Retries=3 install -y --no-install-recommends build-essential' \
+    "$toolchain_queries"$'\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends build-essential' \
     --via wrap build-essential
-check 0 $'query absent\nquery partial\nwrap\napt-get -o Acquire::Retries=3 update\nwrap\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent partial' \
+check 0 $'query absent\nquery partial\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends absent partial' \
     --via wrap absent partial
 # A caller that is already root supplies no prefix, and nothing here
 # invents one: apt-get runs as the caller.
-check 0 $'query absent\napt-get -o Acquire::Retries=3 update\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' absent
+check 0 $'query absent\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends absent' absent
 # `--via` names one program and is not split on spaces, so a wrapper that
 # needs its own arguments is a script of its own rather than `--via "sudo -n"`.
-check 0 $'query absent\nwrap\napt-get -o Acquire::Retries=3 update\nwrap\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' \
+check 0 $'query absent\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends absent' \
     --via wrap absent
 # A source that cannot be reached fails the update, not the job.
-UPDATE_RESULT=100 check 0 $'query absent\nwrap\napt-get -o Acquire::Retries=3 update\nwrap\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' \
+UPDATE_RESULT=100 check 0 $'query absent\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends absent' \
     --via wrap absent
 grep -q "^::warning::apt-get update failed" "$work/stderr"
 UPDATE_RESULT=100 INSTALL_RESULT=43 check 43 \
-    $'query absent\nwrap\napt-get -o Acquire::Retries=3 update\nwrap\napt-get -o Acquire::Retries=3 install -y --no-install-recommends absent' \
+    $'query absent\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends absent' \
     --via wrap absent
-INSTALL_RESULT=43 check 43 $'query partial\nwrap\napt-get -o Acquire::Retries=3 update\nwrap\napt-get -o Acquire::Retries=3 install -y --no-install-recommends partial' \
+INSTALL_RESULT=43 check 43 $'query partial\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update\nwrap\napt-get -o Dir::Etc::sourcelist=@SOURCES@ -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends partial' \
     --via wrap partial
 echo "ci packages: 13 cases passed"
