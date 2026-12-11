@@ -7,7 +7,14 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Detach attempts before a busy node is reported as still attached.
-const ATTEMPTS: u32 = 6;
+// A FRESHLY MOUNTED HFS+ VOLUME IS BUSY WHILE SPOTLIGHT INDEXES IT, which
+// holds `hdiutil detach` for seconds, not milliseconds: the six attempts this
+// used to make came to about 1.2 s before `-force`, and a passing test then
+// failed in its own cleanup with `hdiutil: couldn't eject "disk5" - Resource
+// busy` (measured on the macOS merge queue, 2026-12-11). Twelve attempts with
+// the same growing backoff are about 15 s, and `-force` still starts at the
+// fourth.
+const ATTEMPTS: u32 = 12;
 const PLAIN_ATTEMPTS: u32 = 3;
 const INFO_RECHECKS: u32 = 2;
 const CLEANUP_RECHECKS: u32 = 3;
