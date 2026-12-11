@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # A release moves `latest` by itself (.github/workflows/latest.yml): a
 # consumer takes `install-chore@latest`, so the tag names the newest
-# release's commit and never a branch push. A workflow that lost its tag
-# trigger, or whose job stopped naming the pushed commit, would leave every
+# release's commit and never a branch push. The tag goes to the highest
+# stable vX.Y.Z (sort -V), so an older hotfix leaves it where it is, and
+# only a release moves it: no dispatch, no schedule. A workflow that lost
+# its tag trigger, or whose job stopped picking the highest release, would leave every
 # consumer on the release it already has with nothing failing -- the silent
 # pin the tag exists to avoid.
 #
@@ -42,8 +44,9 @@ for path in sys.argv[1:]:
             print(f"{where}: a tag push is not what triggers it: {push.get('tags')}")
         if push.get("branches"):
             print(f"{where}: a branch push triggers it: {push['branches']}")
-        if "workflow_dispatch" not in on:
-            print(f"{where}: it cannot be dispatched")
+        for other in ("workflow_dispatch", "schedule"):
+            if other in on:
+                print(f"{where}: {other} moves it, not only a release")
 
     jobs = doc.get("jobs") or {}
     job = jobs.get("latest")
@@ -68,8 +71,8 @@ for path in sys.argv[1:]:
             print(f"{where}: checkout leaves its token on disk")
 
     run = "\n".join(str(s.get("run", "")) for s in job.get("steps") or [])
-    if "latest" not in run or not re.search(r"GITHUB_SHA|github\.sha", run):
-        print(f"{where}: the job never names latest and the pushed commit")
+    if "latest" not in run or "sort -V" not in run:
+        print(f"{where}: the job never moves latest to the highest stable release")
     if "refs/tags/latest" not in run:
         print(f"{where}: the push does not name the tag's ref")
 PY
@@ -108,15 +111,15 @@ found="$(scan "$SANDBOX/branch.yml" "$SANDBOX/shallow.yml")" || fail "the scan i
 expect=(
     "branch.yml: a tag push is not what triggers it: None"
     "branch.yml: a branch push triggers it: ['main']"
-    "branch.yml: it cannot be dispatched"
     "branch.yml: latest cannot push: None"
     "branch.yml: latest has no checkout"
-    "branch.yml: the job never names latest and the pushed commit"
+    "branch.yml: the job never moves latest to the highest stable release"
     "branch.yml: the push does not name the tag's ref"
     "shallow.yml: actions/checkout@v5 is not pinned to a commit SHA"
     "shallow.yml: checkout fetches a shallow ref: 1"
     "shallow.yml: checkout leaves its token on disk"
-    "shallow.yml: the job never names latest and the pushed commit"
+    "shallow.yml: workflow_dispatch moves it, not only a release"
+    "shallow.yml: the job never moves latest to the highest stable release"
     "shallow.yml: the push does not name the tag's ref"
 )
 for e in "${expect[@]}"; do
@@ -137,4 +140,4 @@ if [[ -n "$found" ]]; then
     exit 1
 fi
 
-echo "PASS  a tag push moves latest to the released commit, and never a branch"
+echo "PASS  a tag push moves latest to the highest stable release, and never a branch"

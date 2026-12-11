@@ -1,11 +1,19 @@
 # A release moves `latest` by itself: `install-chore@latest` follows the
 # newest stable vX.Y.Z, never a branch push, a candidate, or an older hotfix.
+#
+# The tag is a function of the release and nothing else. Whichever vX.Y.Z is
+# the highest gets it, and a release that is not the highest (a hotfix on an
+# older minor) leaves it where it is, so it can only ever move forwards. A run
+# with `latest` already at the top changes nothing, and a repo with no stable
+# release yet says so and does nothing.
+#
+# NO `workflow_dispatch:`: a dispatch would be a second decision about the
+# tag, and this file holds one.
 name: latest
 
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
 permissions: {contents: read}
 jobs:
   latest:
@@ -19,16 +27,27 @@ jobs:
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - env: {GH_TOKEN: '${{ github.token }}'}
+      - name: Move latest to the highest stable release
+        env: {GH_TOKEN: '${{ github.token }}'}
         run: |
+          set -euo pipefail
           stable='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-          newest="$(git tag -l 'v*' | grep -Ex "$stable" | sort -V | tail -1)"
-          [ "$GITHUB_REF_NAME" = "$newest" ] ||
-            { echo "latest: $GITHUB_REF_NAME is not the newest stable release" >&2; exit 1; }
+          newest="$(git tag -l 'v*' | { grep -Ex "$stable" || true; } | sort -V | tail -1)"
+          if [ -z "$newest" ]; then
+              echo "latest: no stable vX.Y.Z release exists yet; nothing to point at"
+              exit 0
+          fi
+          want="$(git rev-list -n 1 "$newest")"
+          have="$(git rev-list -n 1 refs/tags/latest 2>/dev/null || true)"
+          if [ "$have" = "$want" ]; then
+              echo "latest already points at $newest ($want)"
+              exit 0
+          fi
           gh auth setup-git
-          git tag -f latest "$GITHUB_SHA"
+          git tag -f latest "$want"
           git push --force origin refs/tags/latest ||
             { git push origin :refs/tags/latest && git push origin refs/tags/latest; }
+          echo "latest now points at $newest ($want), was ${have:-nothing}"
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
       # reading worth having is the one from the run that went wrong.
       - name: Memory the job held
