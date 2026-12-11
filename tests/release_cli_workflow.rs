@@ -49,7 +49,7 @@ const GRANTS: &[&str] = &["id-token", "attestations", "contents"];
 const INPUTS: &[&str] = &["core-ref", "toolchain"];
 
 /// The platforms every repository ships, one native runner each.
-const LABELS: &[&str] = &["darwin-arm64", "linux-x86_64"];
+const LABELS: &[&str] = &["darwin-arm64", "linux-x86_64", "linux-arm64"];
 
 /// The input a caller sets to ship Windows too. Off unless asked for: a
 /// repository whose tools have never been built for Windows must not find
@@ -67,6 +67,7 @@ const WINDOWS: &[(&str, &str)] = &[
 const CLASSES: &[(&str, &str)] = &[
     ("darwin-arm64", "macos-arm64"),
     ("linux-x86_64", "linux-x64"),
+    ("linux-arm64", "linux-arm64"),
     ("windows-x86_64", "windows-x64"),
     ("windows-arm64", "windows-arm64"),
 ];
@@ -532,9 +533,10 @@ fn the_reader_discriminates() {
         .replace("@JC@", cond)
     };
     let packages = format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         package("darwin-arm64", "macos-arm64", false),
         package("linux-x86_64", "linux-x64", false),
+        package("linux-arm64", "linux-arm64", false),
         package("windows-x86_64", "windows-x64", true),
         package("windows-arm64", "windows-arm64", true),
     );
@@ -554,7 +556,7 @@ fn the_reader_discriminates() {
 permissions: {}
 jobs:
 @PACKAGES@  attach:
-    needs: [package-darwin-arm64, package-linux-x86_64, package-windows-x86_64, package-windows-arm64]
+    needs: [package-darwin-arm64, package-linux-x86_64, package-linux-arm64, package-windows-x86_64, package-windows-arm64]
     permissions:
       id-token: write
       attestations: write
@@ -562,7 +564,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@SHA # v4
       - env:
-          EXPECTED: ${{ inputs.windows && 4 || 2 }}
+          EXPECTED: ${{ inputs.windows && 5 || 3 }}
         run: |
           if [ "${#a[@]}" -ne "$EXPECTED" ]; then exit 1; fi
       - uses: ATTESTSHA # v4.2.2
@@ -678,8 +680,8 @@ jobs:
     );
     // No count of the tarballs, or the wrong one.
     expect(
-        good.replace("&& 4 || 2", "&& 2 || 2"),
-        "one per leg (EXPECTED: ${{ inputs.windows && 4 || 2 }})",
+        good.replace("&& 5 || 3", "&& 3 || 3"),
+        "one per leg (EXPECTED: ${{ inputs.windows && 5 || 3 }})",
     );
     expect(good.replace("-ne \"$EXPECTED\"", "-ne 2"), "one per leg");
     // The opt-in missing, required, or on by default.
