@@ -12,6 +12,41 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-12
+
+### Added
+
+- `release-cli.yml` packages a `linux-arm64` tarball on every release, built and checked on a native arm64 runner, so the attach job expects three assets, or five with Windows.
+
+### Fixed
+
+- **The macOS image teardown waits for Spotlight before giving up.** A
+  freshly mounted HFS+ image is busy while `mds` indexes it, and that holds
+  `hdiutil detach` for seconds. The test helper retried for about 1.2 s before
+  `-force`, so a test that had passed every assertion could still fail in its
+  own cleanup with `hdiutil: couldn't eject "disk5" - Resource busy`, and the
+  image stayed attached. Twelve attempts with the same growing backoff are
+  about 15 s, and `-force` still starts at the fourth.
+
+- The job memory sampler's `start` removes the previous sampler's pid file
+  before it starts its own. The wait for the file to appear therefore waits
+  for the sampler it had just made; before, a second start returned at once on
+  the old file, and `report` then stopped the pid written there — a dead
+  process, or, once the kernel reused the number, one that was not the sampler
+  — while the sampler this run had started kept running. A CI job starts it
+  once, so nothing here saw it; two runs on one host do, because the state
+  file defaults to a file under `TMPDIR`, and the drivers' tests (which start
+  it several times in one sandbox) met it as "the sampler N outlived the
+  report" in the family's `rust-fs-xfs` run 48951861375.
+
+- The job memory report stops its sampler on a runner where the sampler is still
+  in its `sleep`. The sampler is started under `setsid`, so its pid is also its
+  process group's, and a `SIGTERM` sent to the shell alone is handled only when
+  that `sleep` returns: the report sometimes left the sampler alive, and `chore
+  test:scripts` failed with "the sampler N outlived the report" on a pull request
+  that changed nothing in the sampler. The report now terms the process group,
+  and falls back to the process on its own where `setsid` made no new group.
+
 ## [0.5.2] — 2026-12-06
 
 ### Added
@@ -1396,7 +1431,8 @@ rather than by recollection.
 - `OwnedRwSlice` and the `fs_core_device_slice_ro` / `_rw` C ABI, for
   addressing a partition inside a whole-disk device.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.4.6...v0.5.0
