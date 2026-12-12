@@ -1713,7 +1713,21 @@ fn resumable_tree(tag: &str) -> (PathBuf, PathBuf, ResumeTree) {
         signal_during_read: false,
     };
     let outcome = tree_resume_export(&ledger, &dest, &mut source, false, false);
-    assert_eq!(outcome.code, 0);
+    // A partial export names WHAT it could not do, not only its status: the
+    // Windows runners return EXIT_PARTIAL here intermittently (rust-fs-core
+    // #629, two different tests of this family on two runners, the same commit
+    // green three hours earlier), and the status alone says no more than that
+    // something was left out. The report is the export's own account of it.
+    assert_eq!(
+        outcome.code,
+        0,
+        "a fresh tree's export was partial, and the report says why:\n{}",
+        outcome
+            .report
+            .as_ref()
+            .map(fs_core::cli::Json::to_text)
+            .unwrap_or_default()
+    );
     assert_eq!(records(&ledger), 5);
     source.reads.clear();
     (ledger, dest, source)
