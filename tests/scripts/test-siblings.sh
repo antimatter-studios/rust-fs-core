@@ -266,6 +266,34 @@ status=$?
 [ "$(sha "$HARNESS")" = "$(sha "$HARNESS_UP")" ] &&
     ok || bad "the existing sibling did not reach the moved latest: $out"
 
+# 8c. A driver that keys on a harness commit (LINUX_HARNESS_SHA) passes it as
+#     --expect: the sibling is still fetched through the ref, the checkout is
+#     the named commit, and a ref that does not carry it fails naming both.
+EXPECT_DIR="$WORK/harness-expect"
+EXPECT_NAME="$(basename "$EXPECT_DIR")"
+out="$(v0 env FS_CORE_CALLER="$CALLER" bash "$REPO/scripts/siblings.sh" \
+    --expect "$EXPECT_NAME=$OLD_HARNESS" "$EXPECT_NAME" "$MIRROR_URL" latest 2>&1)"
+status=$?
+[ "$status" -eq 0 ] ||
+    bad "--expect on a fresh clone through a SHA-refusing mirror failed: $out"
+[ "$(sha "$EXPECT_DIR" 2>/dev/null)" = "$OLD_HARNESS" ] &&
+    ok || bad "--expect did not leave the fresh clone at the named commit"
+out="$(v0 env FS_CORE_CALLER="$CALLER" bash "$REPO/scripts/siblings.sh" \
+    --expect "$EXPECT_NAME=$OLD_HARNESS" "$EXPECT_NAME" "$MIRROR_URL" latest 2>&1)"
+status=$?
+[ "$status" -eq 0 ] && [ "$(sha "$EXPECT_DIR")" = "$OLD_HARNESS" ] &&
+    ok || bad "--expect on an existing sibling moved it or failed: $out"
+NOT_CARRIED="$(sha "$REMOTE")"
+rm -rf "$EXPECT_DIR"
+out="$(v0 env FS_CORE_CALLER="$CALLER" bash "$REPO/scripts/siblings.sh" \
+    --expect "$EXPECT_NAME=$NOT_CARRIED" "$EXPECT_NAME" "$MIRROR_URL" latest 2>&1)"
+status=$?
+[ "$status" -ne 0 ] && grep -q "expected $EXPECT_NAME at $NOT_CARRIED" <<<"$out" &&
+    grep -q "latest is $(sha "$HARNESS_UP")" <<<"$out" &&
+    ok || bad "a ref that does not carry the expected commit did not fail naming both: $out"
+[ ! -e "$EXPECT_DIR/.git" ] || [ "$(git -C "$EXPECT_DIR" rev-parse --verify -q HEAD || true)" = "" ] ||
+    bad "a refused --expect left a checkout at a commit"
+
 # 9. core.sh reads ../rust-fs-core, from a worktree as well as the main
 #    checkout: the one checkout, not a copy inside the worktree.
 mkdir -p "$SHARED/scripts"

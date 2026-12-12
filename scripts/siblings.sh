@@ -3,8 +3,15 @@
 # pinned refs, and answer where each one is. Run it as `scripts/core.sh
 # siblings`; this file is the only copy.
 #
-#   scripts/core.sh siblings NAME URL REF [NAME URL REF...]
+#   scripts/core.sh siblings [--expect NAME=SHA]... NAME URL REF [NAME URL REF...]
 #   scripts/core.sh siblings --path NAME
+#
+# `--expect NAME=SHA` NAMES THE COMMIT A MOVING REF WAS RESOLVED TO. A driver
+# that keys its fixtures on a harness commit (LINUX_HARNESS_SHA) passes it
+# here, and the sibling is still fetched through its ref -- a mirror that
+# refuses bare commits serves a tag but not a SHA -- and then the ref must
+# carry that commit, or this fails naming both. The checkout is the named
+# commit, not whatever the ref points at a moment later.
 #
 # ONE SHARED CHECKOUT, BESIDE THE MAIN TREE.
 #
@@ -65,7 +72,7 @@ if [ "${1:-}" = "--version" ]; then
 fi
 
 usage() {
-    echo "usage: scripts/core.sh siblings NAME URL REF [NAME URL REF...]" >&2
+    echo "usage: scripts/core.sh siblings [--expect NAME=SHA]... NAME URL REF [NAME URL REF...]" >&2
     echo "       scripts/core.sh siblings --path NAME" >&2
     [ $# -eq 0 ] || echo "siblings: $*" >&2
     exit 2
@@ -73,6 +80,47 @@ usage() {
 die() {
     echo "siblings: $*" >&2
     exit 1
+}
+
+# --expect NAME=SHA, any number, before the siblings.
+expect_names=()
+expect_shas=()
+while [ "${1:-}" = "--expect" ]; do
+    [ $# -ge 2 ] || usage "--expect takes NAME=SHA."
+    case "$2" in
+        ?*=?*) ;;
+        *) usage "--expect takes NAME=SHA, not '$2'." ;;
+    esac
+    expect_names+=("${2%%=*}")
+    expect_shas+=("${2#*=}")
+    shift 2
+done
+expected_of() {
+    local i=0
+    while [ "$i" -lt "${#expect_names[@]}" ]; do
+        if [ "${expect_names[$i]}" = "$1" ]; then
+            printf '%s\n' "${expect_shas[$i]}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 0
+}
+# The ref must carry the commit that was asked for: names both when it does
+# not, and answers with the commit the checkout is to be at.
+verify_expected() {
+    local dir="$1" name="$2" ref="$3" tagged="$4" want full
+    want="$(expected_of "$name")"
+    if [ -z "$want" ]; then
+        printf '%s\n' "$tagged"
+        return 0
+    fi
+    full="$(git -C "$dir" rev-parse --verify --quiet "$want^{commit}" 2>/dev/null || true)"
+    if [ -z "$full" ] || ! git -C "$dir" merge-base --is-ancestor "$full" "$tagged" 2>/dev/null; then
+        echo "siblings: expected $name at $want, but $ref is $tagged, which does not carry it." >&2
+        return 1
+    fi
+    printf '%s\n' "$full"
 }
 
 # The same rule every family script reads: FS_CORE_CALLER is the repository
@@ -191,6 +239,7 @@ while [ $# -gt 0 ]; do
         git -C "$dir" fetch --quiet origin "$ref" ||
             die "$dir cannot fetch $ref from $url."
         pin="$(git -C "$dir" rev-parse 'FETCH_HEAD^{commit}')"
+        pin="$(verify_expected "$dir" "$name" "$ref" "$pin")" || exit 1
         if git -C "$dir" merge-base --is-ancestor "$pin" HEAD; then
             echo "siblings: $name at or ahead of $ref ($dir)"
             continue
@@ -214,7 +263,10 @@ while [ $# -gt 0 ]; do
     echo "siblings: cloning $name at $ref ($dir)"
     git init --quiet "$dir" &&
         git -C "$dir" remote add origin "$url" &&
-        git -C "$dir" fetch --quiet origin "$ref" &&
-        git -C "$dir" checkout --quiet --detach 'FETCH_HEAD' ||
+        git -C "$dir" fetch --quiet origin "$ref" ||
+        die "$name did not check out at $ref from $url."
+    tagged="$(git -C "$dir" rev-parse 'FETCH_HEAD^{commit}')"
+    pin="$(verify_expected "$dir" "$name" "$ref" "$tagged")" || exit 1
+    git -C "$dir" checkout --quiet --detach "$pin" ||
         die "$name did not check out at $ref from $url."
 done
