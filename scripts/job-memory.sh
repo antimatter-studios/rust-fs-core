@@ -99,6 +99,17 @@ start)
         exit 0
     fi
     echo "0 0 0 0" >"$state"
+    # THE PREVIOUS SAMPLER'S PID IS STILL IN THE FILE. Waiting for the file to
+    # exist would therefore return before this sampler wrote its own, and the
+    # pid in it is either a dead process or -- when the kernel reused the number
+    # -- one that is not this sampler: `report` would then stop the wrong pid
+    # and leave this sampler running. A CI job starts the sampler once, so this
+    # repository's own runs never saw it; two runs on one host do, because
+    # JOB_MEMORY_STATE defaults to a file under TMPDIR, and the drivers' tests
+    # (which start it several times in one sandbox) met it as "the sampler N
+    # outlived the report" in the family's xfs run 48951861375. Removing it
+    # first makes the wait below wait for this sampler.
+    rm -f "$state.pid"
     # setsid: the sampler outlives this step and is stopped by `report` or,
     # failing that, by the runner when the job ends.
     setsid bash -c '
