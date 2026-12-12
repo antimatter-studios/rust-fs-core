@@ -26,8 +26,18 @@ fn dropped_manifests_release_locks_while_a_forked_child_is_alive() {
     assert_eq!(read.entries, [entry()]);
 }
 
+/// A fresh directory for one test. It is named after the process, and
+/// Windows hands a finished process's id to a new one soon after, so a later
+/// run can meet an earlier run's destination and ledger under the same name:
+/// the export then refuses every file as already existing and exits 5
+/// (rust-fs-core #624). Whatever is there is removed first, and every tag is
+/// used by one test only.
 fn scratch(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("core-manifest-{}-{tag}", std::process::id()));
+    match fs::remove_dir_all(&root) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{}: {e}", root.display()),
+        _ => {}
+    }
     fs::create_dir_all(&root).unwrap();
     root.join("manifest.jsonl")
 }
@@ -1063,7 +1073,7 @@ fn resume_redigests_unchanged_bytes_and_returns_the_earlier_time() {
 
 #[test]
 fn resume_recopies_a_same_size_same_mtime_rewrite() {
-    let file = scratch("resume-rewrite").with_file_name("source");
+    let file = scratch("resume-rewrite-mtime").with_file_name("source");
     fs::write(&file, b"abc").unwrap();
     let before = fs::metadata(&file).unwrap();
     fs::write(&file, b"xyz").unwrap();
