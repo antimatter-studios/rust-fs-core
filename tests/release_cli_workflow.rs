@@ -40,6 +40,12 @@ const ATTEST: &str = "actions/attest-build-provenance@";
 /// and none keeps the scripts/core.sh shim either (#212).
 const PACKAGE: &str = "bash ../rust-fs-core/scripts/package-cli.sh";
 
+/// How a job installs its C toolchain: core's script in place, given the
+/// privilege prefix. Since #597 the script never elevates on its own, so a
+/// bare call runs `apt-get update` as the runner's user and fails (#598).
+const ENSURE: &str = "bash ../rust-fs-core/scripts/ci-ensure-packages.sh";
+const ENSURE_VIA: &str = "bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via sudo ";
+
 /// The grants the attaching job needs, each at `write`: an OIDC token to
 /// sign with, the attestation store, and the release to attach to.
 const GRANTS: &[&str] = &["id-token", "attestations", "contents"];
@@ -290,6 +296,14 @@ fn gaps(yaml: &str) -> Vec<String> {
                     "job {name} runs a local scripts/package-cli.sh, not {PACKAGE}"
                 ));
             }
+            if commands(step)
+                .iter()
+                .any(|c| c.starts_with(ENSURE) && !c.starts_with(ENSURE_VIA))
+            {
+                gaps.push(format!(
+                    "job {name} runs ci-ensure-packages.sh without --via sudo; the script never elevates on its own"
+                ));
+            }
             // The caller keeps no scripts/core.sh: the family runs core's
             // scripts in place (#212), so a step that reaches for the shim
             // fails on every caller with "No such file or directory".
@@ -517,7 +531,7 @@ fn the_reader_discriminates() {
       contents: read
     steps:
       - uses: actions/checkout@SHA # v5
-      - run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
+      - run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via sudo build-essential
       - env:
           T: ${{ inputs.toolchain }}
         run: echo "$T"
@@ -649,6 +663,15 @@ jobs:
             "bash ./scripts/ci-ensure-packages.sh",
         ),
         "runs scripts/ci-ensure-packages.sh from the caller's checkout",
+    );
+    // The toolchain installed as the runner's user: the script takes the
+    // privilege prefix from its caller and never elevates itself (#598).
+    expect(
+        good.replace(
+            "ci-ensure-packages.sh --via sudo build-essential",
+            "ci-ensure-packages.sh build-essential",
+        ),
+        "runs ci-ensure-packages.sh without --via sudo",
     );
     // A platform dropped.
     expect(
