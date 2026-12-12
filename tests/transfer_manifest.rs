@@ -733,7 +733,7 @@ fn export_run(tag: &str, verify: bool, tree: bool) -> (PathBuf, PathBuf, fs_core
 #[test]
 fn verified_file_exports_capture_published_host_and_driver_identities() {
     let (ledger, dest, outcome) = export_run("record-file", true, false);
-    assert_eq!(outcome.code, 0);
+    assert_code(&outcome, 0);
     let (_, read) = Manifest::open(&ledger).unwrap();
     assert_eq!(read.entries.len(), 1);
     let recorded = &read.entries[0];
@@ -1469,7 +1469,7 @@ fn resume_skips_an_unchanged_single_file_with_the_exact_earlier_time() {
         .write_all(b"torn tail")
         .unwrap();
     let outcome = resume_export(&mut source, &ledger, true);
-    assert_eq!(outcome.code, 0);
+    assert_code(&outcome, 0);
     assert!(!source.offsets.is_empty(), "the source is digested again");
     let report = outcome.report.as_ref().unwrap();
     assert_eq!(report.get("skipped"), Some(&Json::from("verified earlier")));
@@ -1698,6 +1698,26 @@ impl fs_core::cli::transfer::TreeSource for ResumeTree {
     }
 }
 
+/// Asserts an export's exit status and, when it is not the one expected,
+/// prints the export's own report: every item's status and reason. The
+/// Windows runners have returned EXIT_PARTIAL from the recursive resume tests
+/// intermittently (rust-fs-core #624, #629), and the status alone does not say
+/// which item was left out or why.
+#[track_caller]
+fn assert_code(outcome: &fs_core::cli::Outcome, expected: u8) {
+    assert_eq!(
+        outcome.code,
+        expected,
+        "the export's report says why:\n{}",
+        outcome
+            .report
+            .as_ref()
+            .map(fs_core::cli::Json::to_text)
+            .or_else(|| outcome.text.clone())
+            .unwrap_or_default()
+    );
+}
+
 fn resumable_tree(tag: &str) -> (PathBuf, PathBuf, ResumeTree) {
     let (ledger, image, dest) = export_paths(tag);
     let mut source = ResumeTree {
@@ -1718,16 +1738,7 @@ fn resumable_tree(tag: &str) -> (PathBuf, PathBuf, ResumeTree) {
     // #629, two different tests of this family on two runners, the same commit
     // green three hours earlier), and the status alone says no more than that
     // something was left out. The report is the export's own account of it.
-    assert_eq!(
-        outcome.code,
-        0,
-        "a fresh tree's export was partial, and the report says why:\n{}",
-        outcome
-            .report
-            .as_ref()
-            .map(fs_core::cli::Json::to_text)
-            .unwrap_or_default()
-    );
+    assert_code(&outcome, 0);
     assert_eq!(records(&ledger), 5);
     source.reads.clear();
     (ledger, dest, source)
@@ -1788,7 +1799,7 @@ fn recursive_resume_mixes_earlier_skips_with_full_restarts_and_reports_original_
         .set_len(4)
         .unwrap();
     let outcome = tree_resume_export(&ledger, &dest, &mut source, true, true);
-    assert_eq!(outcome.code, 0);
+    assert_code(&outcome, 0);
     let report = outcome.report.as_ref().unwrap();
     assert_eq!(report.get("completed"), Some(&Json::UInt(6)));
     assert_eq!(report.get("skipped"), Some(&Json::UInt(1)));
@@ -1848,7 +1859,7 @@ fn recursive_resume_skips_without_replace_but_refuses_unproven_existing_files() 
     let (ledger, dest, mut source) = resumable_tree("tree-resume-replace");
     source.files[1].1 = b"rewritten data".to_vec();
     let outcome = tree_resume_export(&ledger, &dest, &mut source, true, false);
-    assert_eq!(outcome.code, 5);
+    assert_code(&outcome, 5);
     let report = outcome.report.unwrap();
     assert_eq!(report.get("skipped"), Some(&Json::UInt(4)));
     assert_eq!(report.get("refused"), Some(&Json::UInt(1)));
@@ -1865,7 +1876,7 @@ fn recursive_resume_revalidates_driver_identity_after_digesting() {
     let (ledger, dest, mut source) = resumable_tree("tree-resume-revalidate");
     source.mutate_inode = true;
     let outcome = tree_resume_export(&ledger, &dest, &mut source, true, true);
-    assert_eq!(outcome.code, 0);
+    assert_code(&outcome, 0);
     assert_eq!(outcome.report.unwrap().get("skipped"), Some(&Json::UInt(0)));
     assert_eq!(records(&ledger), 10);
     assert_eq!(
@@ -1897,7 +1908,7 @@ fn recursive_resume_cancellation_during_digest_keeps_destinations_and_pending_it
     let before = crate::bounded::small_file(&ledger).unwrap();
     source.signal_during_read = true;
     let outcome = tree_resume_export(&ledger, &dest, &mut source, true, true);
-    assert_eq!(outcome.code, 143);
+    assert_code(&outcome, 143);
     let report = outcome.report.unwrap();
     assert_eq!(report.get("cancelled"), Some(&Json::Bool(true)));
     assert_eq!(report.get("signal"), Some(&Json::UInt(15)));
@@ -2219,7 +2230,7 @@ fn verified_file_imports_record_the_opened_source_and_driver_destination() {
         .unwrap();
     let (sink, outcome) = import_run(&ledger, &image, &source, true);
     let outcome = outcome.unwrap();
-    assert_eq!(outcome.code, 0);
+    assert_code(&outcome, 0);
     assert_eq!(sink.staged, b"source must remain intact");
     assert_eq!(
         outcome.report.as_ref().unwrap().get("manifest_torn_tail"),
@@ -2354,7 +2365,7 @@ fn import_resume_skips_an_unchanged_verified_file_with_the_earlier_time() {
     let before = crate::bounded::small_file(&ledger).unwrap();
     let (sink, outcome) = import_resume(&ledger, &image, &source, |_| {});
     let outcome = outcome.unwrap();
-    assert_eq!(outcome.code, 0);
+    assert_code(&outcome, 0);
     assert_eq!(sink.stages, 0, "a skip stages nothing");
     assert!(sink.writes.is_empty());
     let report = outcome.report.as_ref().unwrap();
@@ -2570,7 +2581,7 @@ fn verified_tree_imports_record_each_published_file_with_both_identities() {
     let (ledger, image, source) = import_paths("import-tree-record", true);
     let (sink, outcome) = import_tree_run(&ledger, &image, &source, true);
     let outcome = outcome.unwrap();
-    assert_eq!(outcome.code, 0);
+    assert_code(&outcome, 0);
     assert_eq!(sink.published.len(), 2);
     assert_eq!(
         outcome.report.as_ref().unwrap().get("manifest_torn_tail"),
