@@ -551,3 +551,90 @@ fn a_drop_leaves_a_node_claimed_during_the_info_recheck_alone() {
     assert!(!image_root.exists(), "scratch directory is removed");
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A `hdiutil` stand-in whose detach stays busy until `seconds` of wall time
+/// have passed since its first detach, as a volume Spotlight (or anything
+/// else) holds for a while after mounting. Returns the program.
+fn busy_for(dir: &Path, seconds: u32) -> PathBuf {
+    let (program, _count) = stand_in(dir, BUSY, 0);
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{a}'\n\
+         if [ \"$1\" = info ]; then exec cat '{l}'; fi\n\
+         now=$(date +%s)\n\
+         if [ ! -e '{s}' ]; then echo \"$now\" > '{s}'; fi\n\
+         if [ \"$now\" -lt $(( $(cat '{s}') + {seconds} )) ]; then cat '{m}' >&2; exit 1; fi\n\
+         exit 0\n",
+        a = dir.join("args").display(),
+        l = dir.join("listing").display(),
+        s = dir.join("started").display(),
+        m = dir.join("stderr").display(),
+    );
+    fs::write(&program, script).unwrap();
+    program
+}
+
+/// The incident in #625: on the macOS merge queue the case oracle's volume
+/// stayed busy for longer than the six attempts the helper made then (about
+/// 3 s in all), and a test that passed every assertion failed in its own
+/// cleanup. A volume busy for 5 s of wall time is detached once it clears.
+#[test]
+fn a_volume_busy_for_seconds_is_detached_once_it_clears() {
+    let _serial = serial();
+    let dir = scratch("busy-seconds");
+    let program = busy_for(&dir, 5);
+    let result = detach_node(&dir, &program);
+    assert!(
+        result.is_ok(),
+        "a volume busy for 5 s must detach once it clears: {result:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A volume that never clears still fails the test, and the failure says how
+/// long the helper waited and what holds the volume, from probes run on the
+/// mount point the listing names while it is still held (#625).
+#[test]
+fn a_volume_that_stays_busy_names_its_holder_and_the_wait() {
+    let _serial = serial();
+    let dir = scratch("holder");
+    let (program, _count) = stand_in(&dir, BUSY, NEVER);
+    let probe = dir.join("lsof");
+    fs::write(
+        &probe,
+        "#!/bin/sh\necho \"mds_stores 412 root 7r REG 1,20 0 2 $1/.Spotlight-V100/store.db\"\n\
+         exit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+    let missing = dir.join("no-such-probe");
+    let probes: &[&[&str]] = &[&[probe.to_str().unwrap()], &[missing.to_str().unwrap()]];
+    let error = image_detach::detach_probed(
+        program.as_os_str(),
+        &own_image(&dir),
+        "/dev/disk11".as_ref(),
+        probes,
+    )
+    .expect_err("a volume that stays busy must still fail");
+    let mount = dir.join("mount");
+    assert!(error.contains("Resource busy"), "reported: {error}");
+    assert!(
+        error.contains("still busy after 12 attempts over"),
+        "the wait is named: {error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "mds_stores 412 root 7r REG 1,20 0 2 {}/.Spotlight-V100",
+            mount.display()
+        )),
+        "the holder of the mount point is named: {error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "$ {} {}: could not run",
+            missing.display(),
+            mount.display()
+        )),
+        "a probe that cannot run is reported, not skipped: {error}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

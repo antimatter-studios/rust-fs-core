@@ -4,25 +4,60 @@
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Detach attempts before a busy node is reported as still attached.
-// A FRESHLY MOUNTED HFS+ VOLUME IS BUSY WHILE SPOTLIGHT INDEXES IT, which
-// holds `hdiutil detach` for seconds, not milliseconds: the six attempts this
-// used to make came to about 1.2 s before `-force`, and a passing test then
-// failed in its own cleanup with `hdiutil: couldn't eject "disk5" - Resource
-// busy` (measured on the macOS merge queue, 2026-12-11). Twelve attempts with
-// the same growing backoff are about 15 s, and `-force` still starts at the
-// fourth.
+// A freshly mounted volume can stay busy for seconds, not milliseconds. The
+// six attempts this used to make waited about 3 s in all (1.2 s of it before
+// `-force`), and on the macOS merge queue a passing test then failed in its
+// own cleanup with `hdiutil: couldn't eject "disk5" - Resource busy` (#625,
+// run 48852462399, which ran that six-attempt helper). Twelve attempts with
+// the same growing backoff wait about 15 s, and `-force` still starts at the
+// fourth. Spotlight indexing the new volume is the likely holder but was
+// never observed; a detach still busy after the last attempt now names its
+// holder (`HOLDER_PROBES`), so the next failure says, rather than this guess.
 const ATTEMPTS: u32 = 12;
 const PLAIN_ATTEMPTS: u32 = 3;
 const INFO_RECHECKS: u32 = 2;
 const CLEANUP_RECHECKS: u32 = 3;
 const RECHECK_DELAY: Duration = Duration::from_millis(100);
 
+/// What asks who holds a volume that stays busy: each command runs with the
+/// volume's mount points appended, and its output goes into the failure. The
+/// last busy attempt runs them, so a failed detach names its holder (#625)
+/// instead of leaving the cause to a guess. `lsof` runs through `sudo -n`
+/// because Spotlight's `mds`/`mds_stores` are root processes that a plain
+/// `lsof` does not show; where `sudo` needs a password, that is reported too.
+/// Off macOS there is no real `hdiutil`, and the stand-in tests pass their own.
+#[cfg(target_os = "macos")]
+pub const HOLDER_PROBES: &[&[&str]] = &[
+    &[
+        "/usr/bin/sudo",
+        "-n",
+        "/usr/sbin/lsof",
+        "-w",
+        "+c",
+        "0",
+        "--",
+    ],
+    &["/usr/bin/mdutil", "-s"],
+];
+#[cfg(not(target_os = "macos"))]
+pub const HOLDER_PROBES: &[&[&str]] = &[];
+
 /// Detach when the listing confirms ownership of the target.
 pub fn detach(program: &OsStr, image: &Path, target: &OsStr) -> Result<(), String> {
-    detach_checked(program, image, target, None)
+    detach_checked(program, image, target, None, HOLDER_PROBES)
+}
+
+/// [`detach`], asking `probes` who holds the volume when it stays busy.
+pub fn detach_probed(
+    program: &OsStr,
+    image: &Path,
+    target: &OsStr,
+    probes: &[&[&str]],
+) -> Result<(), String> {
+    detach_checked(program, image, target, None, probes)
 }
 
 /// When a recent attach returned the node, allow for a delayed listing.
@@ -31,11 +66,16 @@ fn detach_checked(
     image: &Path,
     target: &OsStr,
     mut unconfirmed_node: Option<&str>,
+    probes: &[&[&str]],
 ) -> Result<(), String> {
+    let started = Instant::now();
     let mut info_rechecks = INFO_RECHECKS;
     for attempt in 1..=ATTEMPTS {
+        // The mount points the last listing named for this image, for the probes.
+        let mut mounts;
         loop {
             let listing = info(program)?;
+            mounts = mounts_of(&listing, image);
             if listed_on(&listing, image, target)? {
                 // Now that info has shown this attachment, disappearance means
                 // it has left the node. Never fall back to the receipt again.
@@ -69,12 +109,83 @@ fn detach_checked(
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !stderr.to_ascii_lowercase().contains("resource busy") || attempt == ATTEMPTS {
+        let busy = stderr.to_ascii_lowercase().contains("resource busy");
+        if !busy {
             return Err(stderr);
+        }
+        if attempt == ATTEMPTS {
+            // Still busy after every attempt: say how long that was and who
+            // holds the volume now, while it is still held.
+            return Err(format!(
+                "{}\nstill busy after {ATTEMPTS} attempts over {:.1} s \
+                 (-force from attempt {}); holders of {}:\n{}",
+                stderr.trim_end(),
+                started.elapsed().as_secs_f64(),
+                PLAIN_ATTEMPTS + 1,
+                Path::new(target).display(),
+                holders(probes, &mounts),
+            ));
         }
         std::thread::sleep(Duration::from_millis(200 * u64::from(attempt)));
     }
     unreachable!("the loop returns on its last attempt")
+}
+
+/// The mount points `listing` names for `image`, in listing order.
+fn mounts_of(listing: &str, image: &Path) -> Vec<String> {
+    listing
+        .split("================================================")
+        .find(|section| {
+            section.lines().any(|line| {
+                line.strip_prefix("image-path")
+                    .and_then(|field| field.split_once(": "))
+                    .is_some_and(|(_, path)| Path::new(path.trim()) == image)
+            })
+        })
+        .into_iter()
+        .flat_map(|section| section.lines())
+        .filter(|line| line.starts_with("/dev/disk"))
+        .filter_map(|line| line.split('\t').nth(2))
+        .map(str::trim)
+        .filter(|mount| !mount.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What each probe says about `mounts`, one block per probe. A probe that
+/// cannot run, or exits non-zero, is reported with what it printed: `lsof`
+/// exits 1 when nothing has a file open there, and that is an answer too.
+fn holders(probes: &[&[&str]], mounts: &[String]) -> String {
+    if probes.is_empty() {
+        return "  (no holder probes on this platform)".to_owned();
+    }
+    if mounts.is_empty() {
+        return "  (the listing named no mount point to probe)".to_owned();
+    }
+    let mut report = String::new();
+    for probe in probes {
+        let Some((program, args)) = probe.split_first() else {
+            continue;
+        };
+        let line = format!("$ {} {}", probe.join(" "), mounts.join(" "));
+        let text = match Command::new(program).args(args).args(mounts).output() {
+            Ok(output) => format!(
+                "{line} (exit {})\n{}{}",
+                output
+                    .status
+                    .code()
+                    .map_or_else(|| "signal".to_owned(), |code| code.to_string()),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            ),
+            Err(error) => format!("{line}: could not run: {error}\n"),
+        };
+        report.push_str(&text);
+        if !report.ends_with('\n') {
+            report.push('\n');
+        }
+    }
+    report
 }
 
 /// Whether any entry lists the whole node or one of its partitions.
@@ -154,15 +265,26 @@ pub fn detach_attached(
     device: Option<&str>,
     mount: &OsStr,
 ) -> Result<(), String> {
+    detach_attached_probed(program, image, device, mount, HOLDER_PROBES)
+}
+
+/// [`detach_attached`], asking `probes` who holds the volume when it stays busy.
+pub fn detach_attached_probed(
+    program: &OsStr,
+    image: &Path,
+    device: Option<&str>,
+    mount: &OsStr,
+    probes: &[&[&str]],
+) -> Result<(), String> {
     let Some(node) = device else {
-        return detach(program, image, mount);
+        return detach_checked(program, image, mount, None, probes);
     };
     if !node.strip_prefix("/dev/disk").is_some_and(|number| {
         !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
     }) {
         return Err(format!("invalid whole-disk device from attach: {node}"));
     }
-    detach_checked(program, image, OsStr::new(node), Some(node))
+    detach_checked(program, image, OsStr::new(node), Some(node), probes)
 }
 
 /// One DiskImages attachment owned by one test. Dropping it detaches the
