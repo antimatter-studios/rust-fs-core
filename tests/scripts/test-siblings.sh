@@ -207,6 +207,65 @@ run "$FRESH" --path rust-fs-core
 [ ! -e "$FRESH/.siblings" ] &&
     ok || bad "--path made a per-worktree copy"
 
+# 8b. A mirror that refuses bare commits still serves the pin, because the
+#     pin is fetched by the ref it names. rust-fs-bcachefs's fixtures job
+#     (150418846514, 2026-12-12) fetched LINUX_HARNESS_SHA by bare SHA into
+#     an existing sibling and a mirror answered "upload-pack: not our ref"
+#     (rust-fs-core#628). The mirror here has uploadpack.allowReachableSHA1InWant
+#     off and is spoken to in protocol v0, where upload-pack enforces it (v2
+#     serves any reachable commit locally, which would hide the refusal).
+#     Both branches are driven: a fresh clone, and an existing directory.
+HARNESS_UP="$SANDBOX/harness-up"
+git init -q -b main "$HARNESS_UP"
+git -C "$HARNESS_UP" commit -q --allow-empty -m one
+OLD_HARNESS="$(sha "$HARNESS_UP")"
+git -C "$HARNESS_UP" commit -q --allow-empty -m two
+git -C "$HARNESS_UP" tag latest
+MIRROR="$SANDBOX/harness-mirror.git"
+git clone -q --mirror "$HARNESS_UP" "$MIRROR"
+git -C "$MIRROR" config uploadpack.allowReachableSHA1InWant false
+git -C "$MIRROR" config uploadpack.allowAnySHA1InWant false
+MIRROR_URL="file://$MIRROR"
+HARNESS="$WORK/fs-linux-test-harness"
+v0() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.version GIT_CONFIG_VALUE_0=0 "$@"; }
+
+# The mirror really is the refusing kind: a bare, unadvertised commit fails.
+PROBE="$SANDBOX/probe"
+git init -q "$PROBE"
+if v0 git -C "$PROBE" fetch --quiet "$MIRROR_URL" "$OLD_HARNESS" 2>/dev/null; then
+    bad "the mirror served a bare unadvertised commit; the test proves nothing"
+fi
+
+# Fresh clone through the mirror lands on the commit the tag names.
+out="$(v0 env FS_CORE_CALLER="$CALLER" bash "$REPO/scripts/siblings.sh" \
+    fs-linux-test-harness "$MIRROR_URL" latest 2>&1)"
+status=$?
+[ "$status" -eq 0 ] ||
+    bad "a fresh clone of latest from a SHA-refusing mirror failed: $out"
+[ "$(sha "$HARNESS" 2>/dev/null)" = "$(sha "$HARNESS_UP")" ] &&
+    ok || bad "the fresh clone is not at the commit latest names"
+
+# Existing directory, tag unmoved: fetched by name again, left in place.
+out="$(v0 env FS_CORE_CALLER="$CALLER" bash "$REPO/scripts/siblings.sh" \
+    fs-linux-test-harness "$MIRROR_URL" latest 2>&1)"
+status=$?
+[ "$status" -eq 0 ] && grep -q 'at or ahead of latest' <<<"$out" &&
+    ok || bad "an existing sibling could not refetch latest from the mirror: $out"
+
+# Existing directory, tag moved (a harness release): the mirror serves the
+# new tag, and a checkout on main follows it.
+git -C "$HARNESS" checkout -q -B main
+git -C "$HARNESS_UP" commit -q --allow-empty -m three
+git -C "$HARNESS_UP" tag -f latest >/dev/null
+git -C "$MIRROR" fetch -q --force origin '+refs/*:refs/*'
+out="$(v0 env FS_CORE_CALLER="$CALLER" bash "$REPO/scripts/siblings.sh" \
+    fs-linux-test-harness "$MIRROR_URL" latest 2>&1)"
+status=$?
+[ "$status" -eq 0 ] ||
+    bad "an existing sibling could not follow a moved latest from the mirror: $out"
+[ "$(sha "$HARNESS")" = "$(sha "$HARNESS_UP")" ] &&
+    ok || bad "the existing sibling did not reach the moved latest: $out"
+
 # 9. core.sh reads ../rust-fs-core, from a worktree as well as the main
 #    checkout: the one checkout, not a copy inside the worktree.
 mkdir -p "$SHARED/scripts"
