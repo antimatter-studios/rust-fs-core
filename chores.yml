@@ -237,7 +237,7 @@ tasks:
       # when the target is already installed. It runs here rather than in the
       # consumer because the triple is ours.
       - 'rustup target add {{.TRIPLE}}'
-      - 'cargo build --release --target {{.TRIPLE}}'
+      - 'cargo build --release --target {{.TRIPLE}} --features ffi'
       - 'mkdir -p "{{.OUT}}/include"'
       - 'bash scripts/copy-staticlib.sh {{.TRIPLE}} {{.LIBNAME}} "{{.OUT}}"'
       - 'cp include/{{.LIBNAME}}.h "{{.OUT}}/include/{{.LIBNAME}}.h"'
@@ -256,7 +256,7 @@ tasks:
       - scripts/changelog-check.sh
       - cargo fmt --check
       - cargo clippy --locked --all-targets -- -D warnings
-      - cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+      - cargo clippy --locked --all-targets --features cli,layers,ffi -- -D warnings
 
   build:
     desc: Debug build
@@ -265,7 +265,7 @@ tasks:
   test:debug:
     desc: Debug-profile suite, including every target
     cmds:
-      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet'
+      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support,ffi -- --quiet'
       - 'bash scripts/core.sh test-floor debug 488'
       - 'bash scripts/transfer-floors.sh debug'
       - 'bash scripts/tier-outcomes.sh debug'
@@ -273,7 +273,7 @@ tasks:
   test:release:
     desc: Optimized suite, including every target
     cmds:
-      - 'AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (release)" release 1000 60000 -- cargo test --locked --profile test-opt --all-targets --features cli,layers,test-support -- --quiet'
+      - 'AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 FS_CORE_TIER_PRECOUNT=1 bash scripts/tier.sh "test (release)" release 1000 60000 -- cargo test --locked --profile test-opt --all-targets --features cli,layers,test-support,ffi -- --quiet'
       - 'bash scripts/core.sh test-floor release 488'
       - 'bash scripts/transfer-floors.sh release'
       - 'bash scripts/tier-outcomes.sh release'
@@ -319,7 +319,7 @@ tasks:
   check:doc:
     desc: Rustdoc with warnings denied (cargo doc exits 0 on warnings)
     cmds:
-      - 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --features cli,layers'
+      - 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --features cli,layers,ffi'
 
   check:msrv:
     desc: Every feature builds on the oldest toolchain Cargo.toml declares
@@ -333,7 +333,7 @@ tasks:
     cmds:
       # link-dead-code: without it llvm-cov warns of mismatched data and
       # leaves those functions out of the report (#443).
-      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --locked --all-targets --features cli,layers,test-support --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
+      - 'CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4 AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP=1 EXPECT_OVERFLOW_CHECKS=1 RUSTFLAGS="-C link-dead-code" bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --locked --all-targets --features cli,layers,test-support,ffi --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet'
       - 'bash scripts/core.sh test-floor coverage 488'
       - 'bash scripts/transfer-floors.sh coverage'
       - 'bash scripts/tier-outcomes.sh coverage'

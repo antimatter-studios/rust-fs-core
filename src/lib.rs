@@ -20,6 +20,11 @@ pub mod callback_device;
 pub mod cli;
 pub mod counting_device;
 pub mod error;
+// The C ABI (`fs_core::ffi`), behind the `ffi` feature: its functions are
+// `#[no_mangle] extern "C"`, so compiling it into every build makes two
+// rust-fs-core versions define every `fs_core_*` symbol and GNU ld along with
+// lld refuse the link (rust-fs-core#474, #620).
+#[cfg(feature = "ffi")]
 pub mod ffi;
 #[cfg(any(unix, windows))]
 pub mod file_device;

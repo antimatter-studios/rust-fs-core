@@ -22,7 +22,7 @@ exclude = ["fuzz"]
 former-name = "am-fs-core"
 
 [package.metadata.docs.rs]
-features = ["cli", "layers", "test-support"]
+features = ["cli", "layers", "test-support", "ffi"]
 
 [lib]
 # Published as `rust-fs-core` (the repository's name; `am-fs-core` up to
@@ -50,6 +50,15 @@ layers = ["dep:serde", "dep:sha2"]
 
 # Helpers for driver tests.
 test-support = ["dep:rustix", "dep:sha2", "dep:windows-sys"]
+
+# The C ABI (`fs_core::ffi`). Every function there is `#[no_mangle] extern
+# "C"`, so a Rust application that links two rust-fs-core versions -- which is
+# what happens while the drivers move from one line to the next at different
+# times -- defines each `fs_core_*` symbol twice: the macOS linker accepts it,
+# and GNU ld and lld on Linux refuse it (rust-fs-core#474, #620). Opt-in like
+# `cli`, `layers` and `test-support`: the static-library and C-header builds
+# ask for it, and no Rust consumer inherits it.
+ffi = []
 
 [dependencies]
 # CLI parsing and help dependencies. The builder API lets each tool share its

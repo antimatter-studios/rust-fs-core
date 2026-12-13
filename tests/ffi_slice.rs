@@ -2,6 +2,13 @@
 //!
 //! Mirrors the inline FFI test style: build a file-backed parent handle,
 //! slice it, then exercise reads/writes through the slice handle.
+//!
+//! `ffi` is a feature a consumer asks for (`Cargo.toml` says why), so this
+//! file is compiled only when the crate command line turns it on — the same
+//! shape `tests/cli.rs` and `tests/layers.rs` already have. Every `chore
+//! test` run turns it on, so this suite still runs.
+
+#![cfg(feature = "ffi")]
 
 use fs_core::ffi::{
     fs_core_device_close, fs_core_device_is_writable, fs_core_device_read_at,
