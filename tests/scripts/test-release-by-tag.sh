@@ -171,6 +171,15 @@ is "the lock carries the version" 'version = 4
 version = "0.10.2"
 version = "9.9.9"' "$(grep '^version' "$R/Cargo.lock")"
 if run release-set-version 1.2 >/dev/null 2>&1; then fail "a short version is refused"; else ok "a short version is refused"; fi
+# A Windows runner's Git Bash may have Python 3 only as `python`: a python3
+# that is not Python 3 is passed over, not used.
+mkdir -p "$work/py"
+printf '#!/bin/sh\nexit 1\n' >"$work/py/python3"
+printf '#!/bin/sh\nexec %s "$@"\n' "$(python3 -c 'import sys; print(sys.executable)')" >"$work/py/python"
+chmod +x "$work/py/python3" "$work/py/python"
+(cd "$R" && PATH="$work/py:$PATH" FS_CORE_CALLER="$R" bash "$S/release-set-version.sh" 0.10.3) >/dev/null 2>&1 ||
+    fail "release-set-version does not fall back to python"
+is "python serves where python3 is not Python 3" 'version = "0.10.3"' "$(grep '^version' "$R/Cargo.toml")"
 
 # --- the semver check takes its bump from the title -------------------------
 semver() { (cd "$R" && SEMVER_CHECK_DRY_RUN=1 FS_CORE_CALLER="$R" bash "$S/semver-check.sh"); }
