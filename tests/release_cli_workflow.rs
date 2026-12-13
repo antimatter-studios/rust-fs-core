@@ -794,3 +794,150 @@ fn a_windows_leg_links_the_c_runtime_statically() {
         "the build step does not link the C runtime statically on Windows:\n{build}"
     );
 }
+
+/// What a caller whose tags are the version (docs/release-by-tag.md, #452)
+/// needs from every packaging leg, or "" when the leg has it all: the tag's
+/// version written into the checkout before the build, so the binary answers
+/// `--version` with the tag and not the placeholder, and the release notes
+/// taken from the tagged pull request's fragment, not a CHANGELOG section the
+/// repository never gathers.
+fn tag_version_gaps(yaml: &str) -> Vec<String> {
+    let doc = load(yaml);
+    let mut gaps = Vec::new();
+    let input = doc
+        .as_mapping_get("on")
+        .and_then(|o| o.as_mapping_get("workflow_call"))
+        .and_then(|c| c.as_mapping_get("inputs"))
+        .and_then(|i| i.as_mapping_get(TAG_IS_VERSION));
+    let off_by_default = input.is_some_and(|i| {
+        i.as_mapping_get("type").and_then(Yaml::as_str) == Some("boolean")
+            && i.as_mapping_get("default").and_then(Yaml::as_bool) == Some(false)
+            && i.as_mapping_get("required").and_then(Yaml::as_bool) != Some(true)
+    });
+    if !off_by_default {
+        gaps.push(format!(
+            "input {TAG_IS_VERSION} is not an optional boolean that defaults to false"
+        ));
+    }
+    let opted_in = format!("inputs.{TAG_IS_VERSION}");
+    let condition = |step: &Yaml| -> String {
+        step.as_mapping_get("if")
+            .and_then(Yaml::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let jobs = doc.as_mapping_get("jobs").and_then(Yaml::as_mapping);
+    for (name, job) in jobs.into_iter().flatten() {
+        let name = name.as_str().unwrap_or("?");
+        let steps = steps(job);
+        let Some(build) = steps
+            .iter()
+            .position(|s| runs(s, "cargo build --release --locked"))
+        else {
+            continue;
+        };
+        let sets = steps[..build]
+            .iter()
+            .position(|s| runs(s, SET_VERSION) && condition(s) == opted_in);
+        if sets.is_none() {
+            gaps.push(format!(
+                "job {name} does not run `{SET_VERSION} \"$GITHUB_REF_NAME\"` before its build when {opted_in} is set"
+            ));
+        }
+        // The parent of the tagged commit, which release-notes.sh compares with.
+        let depth = steps
+            .first()
+            .and_then(|s| s.as_mapping_get("with"))
+            .and_then(|w| w.as_mapping_get("fetch-depth"))
+            .and_then(Yaml::as_str);
+        if depth != Some(DEPTH) {
+            gaps.push(format!(
+                "job {name} checks out fetch-depth {depth:?}, not {DEPTH}: release-notes.sh needs the tag's parent"
+            ));
+        }
+        for step in &steps[..build] {
+            let uses_changelog = uses(step).contains("/changelog-notes@");
+            if uses_changelog && !condition(step).contains(&format!("!{opted_in}")) {
+                gaps.push(format!(
+                    "job {name} reads the CHANGELOG section even when {opted_in} is set, so a tag the CHANGELOG never names stops there"
+                ));
+            }
+            let writes_notes = runs(step, NOTES)
+                && commands(step)
+                    .iter()
+                    .any(|c| c.contains("notes/release-notes.md"));
+            if writes_notes && !condition(step).contains(&opted_in) {
+                gaps.push(format!(
+                    "job {name} writes the fragment notes without {opted_in}"
+                ));
+            }
+        }
+        let has_changelog = steps[..build]
+            .iter()
+            .any(|s| uses(s).contains("/changelog-notes@"));
+        let has_notes = steps[..build].iter().any(|s| {
+            runs(s, NOTES)
+                && commands(s)
+                    .iter()
+                    .any(|c| c.contains("notes/release-notes.md"))
+        });
+        if has_changelog && !has_notes {
+            gaps.push(format!(
+                "job {name} writes notes/release-notes.md from the CHANGELOG but never from `{NOTES}` when {opted_in} is set"
+            ));
+        }
+    }
+    gaps
+}
+
+const TAG_IS_VERSION: &str = "version-from-tag";
+const SET_VERSION: &str = "bash ../rust-fs-core/scripts/release-set-version.sh";
+const NOTES: &str = "bash ../rust-fs-core/scripts/release-notes.sh";
+const DEPTH: &str = "${{ inputs.version-from-tag && 2 || 1 }}";
+
+#[test]
+fn a_caller_whose_tags_are_the_version_releases_the_tag_and_its_fragment() {
+    let gaps = tag_version_gaps(&workflow());
+    assert!(gaps.is_empty(), "release-cli.yml:\n  {}", gaps.join("\n  "));
+}
+
+#[test]
+fn the_tag_version_reader_discriminates() {
+    let good = workflow();
+    assert!(tag_version_gaps(&good).is_empty());
+    let expect = |yaml: String, gap: &str| {
+        let found = tag_version_gaps(&yaml);
+        assert!(
+            found.iter().any(|g| g.contains(gap)),
+            "expected a gap containing {gap:?}, got {found:?}"
+        );
+    };
+    expect(
+        good.replace("      version-from-tag:\n", "      version-from-tag-off:\n"),
+        "input version-from-tag is not an optional boolean",
+    );
+    expect(
+        good.replacen(
+            "bash ../rust-fs-core/scripts/release-set-version.sh",
+            "true ../rust-fs-core/scripts/release-set-version.sh",
+            1,
+        ),
+        "before its build when inputs.version-from-tag is set",
+    );
+    expect(
+        good.replacen(DEPTH, "1", 1),
+        "release-notes.sh needs the tag's parent",
+    );
+    expect(
+        good.replacen(" && !inputs.version-from-tag", "", 1),
+        "reads the CHANGELOG section even when",
+    );
+    expect(
+        good.replacen(
+            "bash ../rust-fs-core/scripts/release-notes.sh",
+            "true ../rust-fs-core/scripts/release-notes.sh",
+            1,
+        ),
+        "but never from `bash ../rust-fs-core/scripts/release-notes.sh`",
+    );
+}
