@@ -98,7 +98,11 @@ fn there_is_an_ffi_feature_and_no_rust_consumer_feature_turns_it_on() {
 /// `src/lib.rs`, and the one line that decides whether `src/ffi.rs` is compiled.
 #[test]
 fn the_ffi_module_is_compiled_only_with_the_ffi_feature() {
-    let lib = read("src/lib.rs");
+    // A Windows checkout writes this file with CRLF, and the assertion below
+    // reads the two lines as text. Normalize the line endings rather than
+    // spell both, so the requirement is still that the attribute is the line
+    // immediately above the declaration -- on every checkout.
+    let lib = read("src/lib.rs").replace("\r\n", "\n");
     assert_eq!(
         lib.matches("pub mod ffi;").count(),
         1,

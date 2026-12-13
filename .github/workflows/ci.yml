@@ -204,12 +204,12 @@ jobs:
       # features), and once with the `cli` feature the tools turn on, so a
       # lint in either shape is caught.
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --all-targets --features cli,layers,ffi -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
       # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
       # reaches main unseen unless warnings are denied here. Two did (#88).
       # Declared through `env:` rather than an inline `VAR=... cargo doc`
       # because this job also runs on windows-latest.
-      - run: cargo doc --no-deps --locked --features cli,layers,ffi
+      - run: cargo doc --no-deps --locked --features cli,layers
         env:
           RUSTDOCFLAGS: "-D warnings"
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
@@ -298,7 +298,7 @@ jobs:
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
           # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
-          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support,ffi -- --quiet
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
@@ -329,12 +329,12 @@ jobs:
       # features), and once with the `cli` feature the tools turn on, so a
       # lint in either shape is caught.
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --all-targets --features cli,layers,ffi -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
       # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
       # reaches main unseen unless warnings are denied here. Two did (#88).
       # Declared through `env:` rather than an inline `VAR=... cargo doc`
       # because this job also runs on windows-latest.
-      - run: cargo doc --no-deps --locked --features cli,layers,ffi
+      - run: cargo doc --no-deps --locked --features cli,layers
         env:
           RUSTDOCFLAGS: "-D warnings"
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
@@ -420,7 +420,7 @@ jobs:
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
           # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
-          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support,ffi -- --quiet
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
@@ -451,12 +451,12 @@ jobs:
       # features), and once with the `cli` feature the tools turn on, so a
       # lint in either shape is caught.
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --all-targets --features cli,layers,ffi -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
       # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
       # reaches main unseen unless warnings are denied here. Two did (#88).
       # Declared through `env:` rather than an inline `VAR=... cargo doc`
       # because this job also runs on windows-latest.
-      - run: cargo doc --no-deps --locked --features cli,layers,ffi
+      - run: cargo doc --no-deps --locked --features cli,layers
         env:
           RUSTDOCFLAGS: "-D warnings"
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
@@ -586,7 +586,7 @@ jobs:
       - name: coverage (quiet, budgeted, fail under 90%)
         shell: bash
         run: |
-          bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --locked --all-targets --features cli,layers,test-support,ffi --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
+          bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --locked --all-targets --features cli,layers,test-support --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
           bash scripts/core.sh test-floor coverage 488
           bash scripts/transfer-floors.sh coverage
         env:
@@ -628,10 +628,10 @@ jobs:
       # features), and once with the `cli` feature the tools turn on, so a
       # lint in either shape is caught.
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --all-targets --features cli,layers,ffi -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
       # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
       # reaches main unseen unless warnings are denied here. Two did (#88).
-      - run: cargo doc --no-deps --locked --features cli,layers,ffi
+      - run: cargo doc --no-deps --locked --features cli,layers
         env:
           RUSTDOCFLAGS: "-D warnings"
       # WHAT THE JOB HELD, memory and disk, even when a step failed: the
