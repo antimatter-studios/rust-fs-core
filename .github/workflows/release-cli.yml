@@ -119,7 +119,7 @@ jobs:
       # caller's, and a caller carries none of core's scripts.
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via sudo build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
@@ -242,7 +242,7 @@ jobs:
       # caller's, and a caller carries none of core's scripts.
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via sudo build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
@@ -373,7 +373,7 @@ jobs:
       # caller's, and a caller carries none of core's scripts.
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via sudo build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
@@ -498,7 +498,7 @@ jobs:
       # caller's, and a caller carries none of core's scripts.
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via sudo build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
@@ -623,7 +623,7 @@ jobs:
       # caller's, and a caller carries none of core's scripts.
       - name: C toolchain for the gated runner
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
-        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via sudo build-essential
 
       # THE NOTES BEFORE ANYTHING IS BUILT. A release's body is its CHANGELOG
       # section, written by github-guard's changelog extraction through
