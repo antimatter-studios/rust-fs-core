@@ -16,9 +16,18 @@ set -euo pipefail
 
 [ $# -eq 1 ] || { echo "usage: release-set-version.sh VERSION" >&2; exit 2; }
 ROOT="${FS_CORE_CALLER:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
-command -v python3 >/dev/null || { echo "release-set-version: python3 is required" >&2; exit 2; }
+# A Windows runner's Git Bash may name Python 3 `python` and have no python3.
+PYTHON=""
+for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null &&
+        "$candidate" -c 'import sys; sys.exit(sys.version_info[0] != 3)' 2>/dev/null; then
+        PYTHON="$candidate"
+        break
+    fi
+done
+[ -n "$PYTHON" ] || { echo "release-set-version: python3 is required" >&2; exit 2; }
 
-python3 -I - "$ROOT" "${1#v}" <<'PY'
+"$PYTHON" -I - "$ROOT" "${1#v}" <<'PY'
 import os
 import re
 import sys

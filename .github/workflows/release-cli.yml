@@ -65,6 +65,11 @@ on:
         required: false
         type: boolean
         default: false
+      version-from-tag:
+        description: The caller's tags are the version (docs/release-by-tag.md). Write the tag's version into the checkout before the build, and take the notes from the tagged pull request's changelog.d/ fragment, not a CHANGELOG section.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -92,6 +97,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # release-notes.sh compares the tagged commit with its parent.
+          fetch-depth: ${{ inputs.version-from-tag && 2 || 1 }}
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -132,11 +139,25 @@ jobs:
       # already refused the tag, so `attach`, which needs every leg, never
       # runs for it.
       - name: the CHANGELOG describes this version
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !inputs.version-from-tag
         uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
         with:
           tag: ${{ github.ref_name }}
           output-file: notes/release-notes.md
+
+      # WHERE THE TAGS ARE THE VERSION, git holds a placeholder: the tag's
+      # version goes into this checkout before the build, so the binary answers
+      # --version with the tag and package-cli.sh finds the two agreeing. The
+      # notes are the tagged pull request's fragment (release-notes.sh), since
+      # such a repository never gathers a CHANGELOG section.
+      - name: the tag is the version, and its fragment the notes
+        if: inputs.version-from-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ../rust-fs-core/scripts/release-set-version.sh "$GITHUB_REF_NAME"
+          mkdir -p notes
+          bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:
@@ -215,6 +236,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # release-notes.sh compares the tagged commit with its parent.
+          fetch-depth: ${{ inputs.version-from-tag && 2 || 1 }}
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -255,7 +278,7 @@ jobs:
       # already refused the tag, so `attach`, which needs every leg, never
       # runs for it.
       - name: the CHANGELOG describes this version
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !inputs.version-from-tag
         uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
         with:
           tag: ${{ github.ref_name }}
@@ -268,6 +291,20 @@ jobs:
           path: notes/release-notes.md
           if-no-files-found: error
           retention-days: 7
+
+      # WHERE THE TAGS ARE THE VERSION, git holds a placeholder: the tag's
+      # version goes into this checkout before the build, so the binary answers
+      # --version with the tag and package-cli.sh finds the two agreeing. The
+      # notes are the tagged pull request's fragment (release-notes.sh), since
+      # such a repository never gathers a CHANGELOG section.
+      - name: the tag is the version, and its fragment the notes
+        if: inputs.version-from-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ../rust-fs-core/scripts/release-set-version.sh "$GITHUB_REF_NAME"
+          mkdir -p notes
+          bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:
@@ -346,6 +383,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # release-notes.sh compares the tagged commit with its parent.
+          fetch-depth: ${{ inputs.version-from-tag && 2 || 1 }}
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -386,11 +425,25 @@ jobs:
       # already refused the tag, so `attach`, which needs every leg, never
       # runs for it.
       - name: the CHANGELOG describes this version
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !inputs.version-from-tag
         uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
         with:
           tag: ${{ github.ref_name }}
           output-file: notes/release-notes.md
+
+      # WHERE THE TAGS ARE THE VERSION, git holds a placeholder: the tag's
+      # version goes into this checkout before the build, so the binary answers
+      # --version with the tag and package-cli.sh finds the two agreeing. The
+      # notes are the tagged pull request's fragment (release-notes.sh), since
+      # such a repository never gathers a CHANGELOG section.
+      - name: the tag is the version, and its fragment the notes
+        if: inputs.version-from-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ../rust-fs-core/scripts/release-set-version.sh "$GITHUB_REF_NAME"
+          mkdir -p notes
+          bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:
@@ -471,6 +524,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # release-notes.sh compares the tagged commit with its parent.
+          fetch-depth: ${{ inputs.version-from-tag && 2 || 1 }}
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -511,11 +566,25 @@ jobs:
       # already refused the tag, so `attach`, which needs every leg, never
       # runs for it.
       - name: the CHANGELOG describes this version
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !inputs.version-from-tag
         uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
         with:
           tag: ${{ github.ref_name }}
           output-file: notes/release-notes.md
+
+      # WHERE THE TAGS ARE THE VERSION, git holds a placeholder: the tag's
+      # version goes into this checkout before the build, so the binary answers
+      # --version with the tag and package-cli.sh finds the two agreeing. The
+      # notes are the tagged pull request's fragment (release-notes.sh), since
+      # such a repository never gathers a CHANGELOG section.
+      - name: the tag is the version, and its fragment the notes
+        if: inputs.version-from-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ../rust-fs-core/scripts/release-set-version.sh "$GITHUB_REF_NAME"
+          mkdir -p notes
+          bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:
@@ -596,6 +665,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          # release-notes.sh compares the tagged commit with its parent.
+          fetch-depth: ${{ inputs.version-from-tag && 2 || 1 }}
 
       # A tarball named for a branch would be a release nobody tagged.
       - name: refuse anything but a version tag
@@ -636,11 +707,25 @@ jobs:
       # already refused the tag, so `attach`, which needs every leg, never
       # runs for it.
       - name: the CHANGELOG describes this version
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !inputs.version-from-tag
         uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
         with:
           tag: ${{ github.ref_name }}
           output-file: notes/release-notes.md
+
+      # WHERE THE TAGS ARE THE VERSION, git holds a placeholder: the tag's
+      # version goes into this checkout before the build, so the binary answers
+      # --version with the tag and package-cli.sh finds the two agreeing. The
+      # notes are the tagged pull request's fragment (release-notes.sh), since
+      # such a repository never gathers a CHANGELOG section.
+      - name: the tag is the version, and its fragment the notes
+        if: inputs.version-from-tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ../rust-fs-core/scripts/release-set-version.sh "$GITHUB_REF_NAME"
+          mkdir -p notes
+          bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:

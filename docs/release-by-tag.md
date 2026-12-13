@@ -62,6 +62,10 @@ with that token does. No other credential is needed.
    `--allow-dirty` to `cargo package` and `cargo publish`.
 3. `release.yml`: take the release body from `release-notes.sh` instead of the
    `CHANGELOG.md` section, and publish `changelog-publish.sh`'s output.
+   The `cli` job that calls `release-cli.yml` passes `version-from-tag: true`
+   (with a `core-ref` that carries it): each packaging leg then writes the
+   tag's version into its checkout before the build, and the release body is
+   `release-notes.sh`'s fragment, not a `CHANGELOG.md` section.
 4. `ci.yml`: fetch the tags in the semver job and set `SEMVER_CHECK_PR_TITLE`.
    A merge-queue run has no pull request in its event, so take the title from
    the head commit's subject there.
