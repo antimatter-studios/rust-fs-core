@@ -84,9 +84,16 @@ fn load(yaml: &str) -> Yaml<'static> {
     docs.remove(0)
 }
 
+/// The workflow's text, with the checkout's line endings read as `\n`.
+///
+/// The `*_discriminates` tests break the workflow by splicing literals that
+/// end in `\n`, and a Windows checkout has CRLF, so those splices would match
+/// nothing and report no gap. Normalised here, once, as `driver_job_workflow.rs`
+/// does for the same reason.
 fn workflow() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(WORKFLOW);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {WORKFLOW}: {e}"))
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {WORKFLOW}: {e}"));
+    text.replace("\r\n", "\n")
 }
 
 /// The `scripts/...` paths a command reaches in the current directory,
