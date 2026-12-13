@@ -25,6 +25,7 @@ mod doc_examples_are_checked;
 mod driver_job_workflow;
 mod error;
 mod family_scripts;
+mod ffi_feature_is_opt_in;
 mod ffi_slice;
 mod file_device_edge_cases;
 mod image_create;

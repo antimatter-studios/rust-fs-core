@@ -274,6 +274,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
+ "rust-fs-core",
  "rustix",
  "same-file",
  "saphyr",

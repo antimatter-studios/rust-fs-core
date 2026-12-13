@@ -237,7 +237,7 @@ tasks:
       # when the target is already installed. It runs here rather than in the
       # consumer because the triple is ours.
       - 'rustup target add {{.TRIPLE}}'
-      - 'cargo build --release --target {{.TRIPLE}}'
+      - 'cargo build --release --target {{.TRIPLE}} --features ffi'
       - 'mkdir -p "{{.OUT}}/include"'
       - 'bash scripts/copy-staticlib.sh {{.TRIPLE}} {{.LIBNAME}} "{{.OUT}}"'
       - 'cp include/{{.LIBNAME}}.h "{{.OUT}}/include/{{.LIBNAME}}.h"'
