@@ -1,5 +1,5 @@
 name: Prepare the ZFS test guest
-description: Set up the pinned Linux harness and restore its Debian 13 box
+description: Set up the pinned Linux harness for its Debian 13 ZFS guest
 inputs:
   oracle-only:
     description: Run prebuilt kernel oracles in a guest without a Rust toolchain
@@ -10,20 +10,17 @@ runs:
     - uses: actions/checkout@v4
       with:
         repository: antimatter-studios/fs-linux-test-harness
-        ref: v0.13.0
+        ref: v0.15.0
         path: .zfs-harness
         persist-credentials: false
     - uses: ./.zfs-harness/.github/actions/install-virtiofsd
-    - name: KVM, QEMU and Vagrant
-      id: vm-host
+    - name: Set up KVM and QEMU
       shell: bash
       env:
-        FLTH_VM_GUEST: debian-13
-      run: .zfs-harness/scripts/ci-setup-linux.sh
-    - uses: actions/cache/restore@v4
-      with:
-        path: ~/.vagrant.d/boxes
-        key: ${{ steps.vm-host.outputs.box-cache-key }}
+        FLTH_ENGINE: qemu
+      run: |
+        .zfs-harness/scripts/ci-setup-linux.sh
+        printf 'FLTH_ENGINE=%s\n' "$FLTH_ENGINE" >> "$GITHUB_ENV"
     - name: Configure the isolated guest
       shell: bash
       env:
@@ -42,9 +39,6 @@ runs:
           else
             echo "FLTH_SHARED_MEMORY=2G"
           fi
-          # This job deletes the guest's disk (destroy.sh), so a host crash may lose it.
-          # Harness releases that do not know the setting ignore it.
-          echo "FLTH_THROWAWAY_DISK=1"
           echo "FLTH_SHARED_DISK=10G"
           echo "FLTH_SHARED_CPUS=1"
         } >> "$GITHUB_ENV"

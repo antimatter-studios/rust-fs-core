@@ -454,6 +454,8 @@ jobs:
     name: fixtures (harness VM, x86_64 KVM)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
+    env:
+      FLTH_ENGINE: qemu
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -511,14 +513,8 @@ jobs:
       # `uses:` cannot name an input; the action installs one fixed version.
       - name: Upstream virtiofsd 1.14.0
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: The tiers this call names
         id: tier
         env:
@@ -574,6 +570,8 @@ jobs:
     name: test (the fixtures, and the guest where the shape needs it)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
+    env:
+      FLTH_ENGINE: qemu
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -685,16 +683,9 @@ jobs:
       - name: Upstream virtiofsd 1.14.0
         if: inputs.job == 'oracle' || inputs.job == 'kernel'
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
+      - name: Set up KVM and QEMU
         if: inputs.job == 'oracle' || inputs.job == 'kernel'
-        id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        if: inputs.job == 'oracle' || inputs.job == 'kernel'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: The tiers this call names
         id: tier
         env:
@@ -778,6 +769,8 @@ jobs:
     name: guest smoke (the guest boots and its tooling answers)
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
+    env:
+      FLTH_ENGINE: qemu
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -814,14 +807,8 @@ jobs:
         run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" $PACKAGES
       - name: Upstream virtiofsd 1.14.0
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Restore the Vagrant box
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       # A CALLER'S GUEST SMOKE MAY BE A SCRIPT NO CHORE TASK NAMES. With
       # `guest-smoke-command` set (squashfs's `scripts/guest-smoke.sh`), that
       # command runs instead of the tier: the script is tier-shaped itself --
