@@ -382,7 +382,9 @@ runs it against the calling repository:
   semver run's lints -- executed, or with `--refuse-ignored`, when any test
   was ignored.
 - `scripts/core.sh semver-check` runs cargo-semver-checks on the caller's
-  crate against its newest crates.io release.
+  crate against its newest crates.io release. Set
+  `SEMVER_CHECK_LOCKED_BASELINE=1` to build the published stable baseline
+  with its shipped Cargo.lock when fresh dependency resolution breaks it.
 - `scripts/core.sh ci-gate` holds the caller's `ci.yml` and `.github-guard`
   to one required check: `ci-ok` needs every job, its steps read every result
   it needs (`toJSON(needs)` as a whole, or each `needs.<job>.result`), and the
