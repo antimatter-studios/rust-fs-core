@@ -12,6 +12,32 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-15
+
+### Added
+
+- **`release-cli.yml` releases a repository whose tags are the version.** A
+  caller passing `version-from-tag: true` has each packaging leg write the
+  tag's version into its checkout before the build, so the tools answer
+  `--version` with the tag, and takes the release notes from the tagged pull
+  request's `changelog.d/` fragment instead of a `CHANGELOG.md` section. Off by
+  default, so every current caller is unchanged. `release-set-version.sh` also
+  finds Python 3 named `python`, as a Windows runner's Git Bash may have it.
+
+### Changed
+
+- **The C ABI is behind an `ffi` feature a consumer asks for.** `fs_core::ffi`
+  used to be compiled into every build, so a Rust application that linked two
+  rust-fs-core versions — what happens while the drivers move from one line to
+  the next at different times — defined every `fs_core_*` symbol twice, which
+  the macOS linker accepted and GNU ld and lld on Linux refused. The
+  static-library and C-header builds turn the feature on, so `include/fs_core.h`
+  still names every function; no Rust consumer inherits it.
+
+### Fixed
+
+- `release-cli.yml` installs the C toolchain with `ci-ensure-packages.sh --via sudo` on each package leg, so a caller pinning a core that no longer elevates on its own (0.6.0 and later) no longer fails `apt-get update` as the runner's user.
+
 ## [0.6.0] — 2026-12-12
 
 ### Added
@@ -1431,7 +1457,8 @@ rather than by recollection.
 - `OwnedRwSlice` and the `fs_core_device_slice_ro` / `_rw` C ABI, for
   addressing a partition inside a whole-disk device.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.0...v0.5.1
