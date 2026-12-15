@@ -542,6 +542,8 @@ jobs:
     needs: [changes, coverage-gate]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.coverage-gate.outputs.runner }}
+    env:
+      FLTH_ENGINE: qemu
     steps:
       - uses: actions/checkout@v4
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every

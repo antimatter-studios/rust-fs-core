@@ -31,6 +31,7 @@ jobs:
     # Carry the Linux privilege acknowledgement into both test tiers.
     env:
       AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
+      FLTH_ENGINE: qemu
     steps:
       - uses: actions/checkout@v5
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
