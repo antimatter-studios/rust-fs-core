@@ -86,18 +86,20 @@ pub(super) fn query_error(query: String, err: io::Error) -> io::Error {
 }
 
 /// Whether `err` is what a volume answers when it has gone: `ERROR_NO_SUCH_DEVICE` (433),
-/// `ERROR_DEVICE_NOT_CONNECTED` (1167), `ERROR_DEV_NOT_EXIST` (55) and `ERROR_NOT_READY`
-/// (21). A drive with no disk in it is "not ready" too, so the code alone decides nothing:
-/// [`snapshot`] leaves a volume out only if a fresh listing no longer names it, and one
-/// still named and still failing is an error. Not "file not found" or "path not found"
-/// (2, 3): the check stays closed on them.
+/// `ERROR_DEVICE_NOT_CONNECTED` (1167), `ERROR_DEV_NOT_EXIST` (55),
+/// `ERROR_NOT_READY` (21) and `ERROR_INVALID_PARAMETER` (87), which a volume whose
+/// virtual disk is being attached or detached answers too. A drive with no disk in it is
+/// "not ready" too, so the code alone decides nothing: [`snapshot`] leaves a volume out
+/// only if a fresh listing no longer names it, and one still named and still failing is
+/// an error. Not "file not found" or "path not found" (2, 3): the check stays closed
+/// on them.
 pub(super) fn is_volume_gone(err: &io::Error) -> bool {
     let code = err.raw_os_error().or_else(|| {
         err.get_ref()
             .and_then(|inner| inner.downcast_ref::<Query>())
             .and_then(|query| query.code)
     });
-    matches!(code, Some(433 | 1167 | 55 | 21))
+    matches!(code, Some(433 | 1167 | 55 | 21 | 87))
 }
 
 /// How many times a volume that says it is gone is looked for again.
