@@ -1030,6 +1030,30 @@ mod tests {
         }
     }
 
+    /// Windows answers 87 for a volume whose virtual disk is being attached or
+    /// detached. Like the other gone codes, it is left out only when a second
+    /// listing no longer names it, and stays an error while it is still listed.
+    #[test]
+    fn a_volume_that_answers_invalid_parameter_is_left_out_only_when_no_longer_listed() {
+        let host = Host::new(
+            vec![vec!["a", "b", "c"], vec!["a", "c"]],
+            &[("a", vec![None]), ("b", vec![Some(87)]), ("c", vec![None])],
+        );
+        assert_eq!(host.run().unwrap(), ["a", "c"]);
+
+        let host = Host::new(
+            vec![vec!["a", "b"]],
+            &[("a", vec![None]), ("b", vec![Some(87)])],
+        );
+        let error = host.run().unwrap_err();
+        assert!(
+            error.to_string().contains("GetVolumeInformationW b"),
+            "{error}"
+        );
+        let asked_b = host.asked.borrow().iter().filter(|n| *n == "b").count();
+        assert_eq!(asked_b, 1 + GONE_RETRIES, "87: still listed is an error");
+    }
+
     #[test]
     fn a_volume_that_is_gone_once_and_answers_when_asked_again_is_kept() {
         let host = Host::new(
