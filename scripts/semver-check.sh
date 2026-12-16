@@ -25,6 +25,12 @@
 # commit no tag names; the registry is the one list a downstream `cargo update`
 # actually reads.
 #
+# SEMVER_CHECK_LOCKED_BASELINE=1 builds the eligible stable crates.io
+# baseline from its published archive with Cargo.lock and supplies the
+# resulting rustdoc JSON to cargo-semver-checks. Use it when the historical
+# package no longer builds with freshly resolved dependencies. The current
+# crate is still built and checked normally by cargo-semver-checks.
+#
 # WHAT IT CANNOT SEE. A change of behaviour behind an unchanged signature, and
 # anything in the C ABI: cargo-semver-checks reads Rust items, not a C
 # struct's layout or an exported function's arity as a C caller sees it. Those
@@ -146,6 +152,77 @@ fi
 have="$(cargo semver-checks --version | awk '{print $2}')"
 if [ "$have" != "$PINNED" ]; then
     echo "semver-check: note: cargo-semver-checks $have here, CI pins $PINNED" >&2
+fi
+
+if [ "${SEMVER_CHECK_LOCKED_BASELINE:-0}" = 1 ] && [ -z "$baseline_from" ]; then
+    # Match the checker's first choice: the greatest stable, non-yanked
+    # version at or below the current crate's version. Locked mode requires
+    # such a stable release and fails if there is none.
+    newest="$(curl -fsS --retry 4 --retry-all-errors -A "$UA" "https://crates.io/api/v1/crates/$crate" \
+        | python3 -c '
+import json, sys
+
+def version_key(version):
+    number, _, build = version.partition("+")
+    number, _, pre = number.partition("-")
+    return (tuple(map(int, number.split("."))), not pre, build)
+
+current = version_key(sys.argv[1])
+versions = (entry["num"] for entry in json.load(sys.stdin)["versions"] if not entry["yanked"])
+eligible = [v for v in versions if version_key(v)[1] and version_key(v) <= current]
+if not eligible:
+    sys.exit(f"semver-check: no stable, non-yanked baseline for {sys.argv[2]} {sys.argv[1]}")
+print(max(eligible, key=version_key))
+' "$version" "$crate")"
+    base="$(mktemp -d)"
+    trap 'rm -rf "$base"' EXIT
+    curl -fsSL --retry 4 --retry-all-errors -A "$UA" "https://static.crates.io/crates/$crate/$crate-$newest.crate" \
+        | tar xz -C "$base"
+    archive="$base/$crate-$newest"
+    if [ ! -f "$archive/Cargo.lock" ]; then
+        echo "semver-check: $crate $newest did not ship Cargo.lock" >&2
+        exit 1
+    fi
+
+    echo "semver-check: building $crate $newest with its published Cargo.lock"
+    toolchain="${RUSTUP_TOOLCHAIN:-}"
+    if [ -z "$toolchain" ] && command -v rustup >/dev/null 2>&1; then
+        toolchain="$(rustup show active-toolchain | awk 'NR == 1 {print $1}')"
+    fi
+    (
+        # Change directory to keep the caller's Cargo configuration out of
+        # the historical build, while keeping its rustdoc format.
+        cd "$archive"
+        if [ -n "$toolchain" ]; then
+            export RUSTUP_TOOLCHAIN="$toolchain"
+        fi
+        export CARGO_TARGET_DIR="$base/target"
+
+        # Match cargo-semver-checks' default feature selection. Cargo also
+        # enables the default features on its own.
+        features="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c '
+import json, sys
+
+package = next(p for p in json.load(sys.stdin)["packages"] if p["name"] == sys.argv[1])
+print(",".join(sorted(
+    name for name in package["features"]
+    if name not in ("default", "unstable", "nightly", "bench", "no_std")
+    and not name.startswith(("_", "unstable-", "unstable_"))
+)))
+' "$crate")"
+        RUSTC_BOOTSTRAP=1 cargo rustdoc --quiet --locked --lib --features "$features" -- \
+            -Z unstable-options --document-private-items --document-hidden-items \
+            --output-format=json --cap-lints=allow
+    )
+    shopt -s nullglob
+    rustdoc=("$base/target/doc/"*.json "$base/target/"*/doc/*.json)
+    if [ "${#rustdoc[@]}" -ne 1 ]; then
+        echo "semver-check: expected one library rustdoc JSON for $crate $newest, found ${#rustdoc[@]}" >&2
+        exit 1
+    fi
+    command+=(--baseline-rustdoc "${rustdoc[0]}")
+    "${command[@]}"
+    exit
 fi
 
 echo "semver-check: $crate $version against ${baseline_from:-the newest crates.io release}"
