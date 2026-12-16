@@ -12,6 +12,12 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-16
+
+### Fixed
+
+- The shared semver check can build a published baseline with its shipped Cargo.lock when fresh dependency resolution breaks the historical crate's build.
+
 ## [0.7.0] — 2026-12-15
 
 ### Added
@@ -1457,7 +1463,8 @@ rather than by recollection.
 - `OwnedRwSlice` and the `fs_core_device_slice_ro` / `_rw` C ABI, for
   addressing a partition inside a whole-disk device.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.1...v0.5.2
