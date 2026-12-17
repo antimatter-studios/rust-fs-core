@@ -636,6 +636,24 @@ mod killed_case_oracle {
     const READY: &str = "FS_CORE_CASE_CHILD_READY";
     const MODE: &str = "FS_CORE_CASE_CHILD_MODE";
     const BOUND: Duration = Duration::from_secs(90);
+    /// How long a run's image may take to appear in `hdiutil info` after the
+    /// child reports the attach.
+    const LISTING_LIMIT: Duration = Duration::from_secs(30);
+
+    /// Asks `listed` until it answers true or `limit` has passed, and returns
+    /// the last answer.
+    fn await_listing(limit: Duration, mut listed: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if listed() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 
     /// The whole-disk node `hdiutil info` lists for exactly this image.
     fn attached(image: &Path) -> Option<String> {
@@ -685,10 +703,21 @@ mod killed_case_oracle {
             let deadline = Instant::now() + BOUND;
             loop {
                 if let Ok(image) = fs::read_to_string(&ready) {
-                    return Self {
+                    let run = Self {
                         child,
                         image: PathBuf::from(image),
                     };
+                    // A child's attach can return before `hdiutil info` in
+                    // this process lists the image, so a run that stays
+                    // attached is handed out only once it is listed.
+                    if mode == "wait" {
+                        assert!(
+                            await_listing(LISTING_LIMIT, || attached(&run.image).is_some()),
+                            "hdiutil info did not list {} within {LISTING_LIMIT:?}",
+                            run.image.display()
+                        );
+                    }
+                    return run;
                 }
                 let exited = child.try_wait().unwrap();
                 if exited.is_some() || Instant::now() >= deadline {
