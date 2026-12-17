@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   # The merge queue's run: main plus the queued pull requests, the run that
   # decides whether they land. The queue reads ci-ok only from a workflow
   # that triggers here.
@@ -40,8 +40,37 @@ jobs:
   # main's (before to after); a push it cannot diff, and a dispatch, run
   # everything. The test matrix and coverage run only when the answer is
   # true, and ci-ok accepts their skip when, and only when, it is false.
+  # THE RUN-PIPELINE GATE (#640, the owner's decision of 2026-12-17). The
+  # one place a run decides whether it does the work: every other job is
+  # gated on this answer. It says false only for a pull request that is a
+  # draft without the label `run-pipeline:true`; then nothing else takes a
+  # runner, and ci-ok FAILS, naming why, because a skipped required check
+  # reads as passing (go-networkfs#172). The label runs a draft's whole
+  # pipeline, so its red commit can be shown red; marking it ready runs
+  # everything. tests/ci_profile.rs runs the decide step for every event.
+  run-pipeline:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'run-pipeline:true') }}
+        run: |
+          # Default: run. Only a draft without the label is held back.
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$LABELLED" != true ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "run-pipeline=$run (event=$EVENT draft=$DRAFT label=$LABELLED)" >> "$GITHUB_STEP_SUMMARY"
+
   changes-gate:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -51,9 +80,9 @@ jobs:
         run: runner-gate pick linux-x64
 
   changes:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
     name: changes (does this need the full pipeline?)
-    needs: changes-gate
+    needs: [run-pipeline, changes-gate]
     runs-on: ${{ needs.changes-gate.outputs.runner }}
     outputs:
       code: ${{ steps.c.outputs.code }}
@@ -466,7 +495,8 @@ jobs:
         run: scripts/job-memory.sh report 4096
 
   fmt-gate:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -476,9 +506,9 @@ jobs:
         run: runner-gate pick linux-x64
 
   fmt:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
     name: fmt
-    needs: fmt-gate
+    needs: [run-pipeline, fmt-gate]
     runs-on: ${{ needs.fmt-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -643,7 +673,8 @@ jobs:
         run: scripts/job-memory.sh report 4096
 
   msrv-gate:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -653,12 +684,12 @@ jobs:
         run: runner-gate pick linux-x64
 
   msrv:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
     # Keep the package's declared rust-version honest. This checks the full
     # production feature surface (including `cli`) at the oldest supported
     # compiler, independently of the pinned development toolchain above.
     name: msrv (Rust 1.89)
-    needs: msrv-gate
+    needs: [run-pipeline, msrv-gate]
     runs-on: ${{ needs.msrv-gate.outputs.runner }}
     env:
       # The cache calls bare rustc, so override the development toolchain
@@ -697,7 +728,8 @@ jobs:
         run: scripts/job-memory.sh report 4096
 
   semver-gate:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -707,7 +739,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   semver:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
     # `chore check:semver`, spelled out because CI here does not install
     # chore: this tree's public API against the newest version on crates.io,
     # refusing a break the version in Cargo.toml does not declare. Why, and
@@ -715,7 +747,7 @@ jobs:
     name: semver (public API against crates.io)
     runs-on: ${{ needs.semver-gate.outputs.runner }}
     timeout-minutes: 30
-    needs: semver-gate
+    needs: [run-pipeline, semver-gate]
     env:
       # The version scripts/semver-check.sh expects. A prebuilt binary,
       # checksum-verified by the action, rather than a ten-minute build.
@@ -759,8 +791,8 @@ jobs:
 
 
   ci-ok-gate:
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
+    if: (needs.run-pipeline.outputs.run == 'true') && always()
+    needs: [run-pipeline, changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -784,8 +816,8 @@ jobs:
     # That is also why tests/ci_acknowledges_the_privilege_gap.rs does not
     # ask it for AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP -- it never runs the
     # suite, so it has no privilege gap to acknowledge.
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, are-dependency-updated-gate, are-dependency-updated, ci-ok-gate]
+    if: always()
+    needs: [run-pipeline, changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, are-dependency-updated-gate, are-dependency-updated, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded
@@ -794,8 +826,16 @@ jobs:
           # false only for a change to documentation alone: then, and only
           # then, a skipped job is not a failed one.
           CODE: ${{ needs.changes.outputs.code }}
+          # run-pipeline's answer (#640). Not true means the pipeline did not
+          # run -- a draft without the label -- and that is a failure, never a
+          # skip: a skipped required check reads as passing.
+          RUN: ${{ needs.run-pipeline.outputs.run }}
         run: |
           set -euo pipefail
+          if [ "$RUN" != true ]; then
+            echo "::error::the pipeline did not run (a draft without the run-pipeline:true label); add the label to run it, or mark the pull request ready for review"
+            exit 1
+          fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "code changed: $CODE"
           bad="$(echo "$NEEDS" | jq -r --arg code "$CODE" '[to_entries[] | select(.value.result != "success" and ($code != "false" or .value.result != "skipped")) | .key] | join(", ")')"
