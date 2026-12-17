@@ -382,6 +382,7 @@ fn the_package_ships_every_family_script() {
         "crate-is-on-crates-io.sh",
         "siblings.sh",
         "stray-siblings.sh",
+        "check-c-abi-symbols.sh",
     ] {
         assert!(
             Path::new(&repo().join("scripts").join(script)).is_file(),
@@ -420,6 +421,23 @@ fn family_check_passes_a_clean_caller_and_refuses_each_kind_of_copy() {
         printed(&out)
     );
 
+    // The C ABI symbol check is shared family plumbing, not a per-driver copy (#651).
+    let c_abi = Caller::new("family-c-abi-copy");
+    fs::write(
+        c_abi.root.join("scripts/check-c-abi-symbols.sh"),
+        "echo mine\n",
+    )
+    .unwrap();
+    let out = c_abi.core(&["family-check"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains(
+            "scripts/check-c-abi-symbols.sh is a copy of rust-fs-core's; delete it and run ../rust-fs-core/scripts/check-c-abi-symbols.sh in place"
+        ),
+        "{}",
+        printed(&out)
+    );
+
     // The bootstrap and the tier wrapper are copies too: each existed only to
     // find this crate, and both drifted (#212).
     for wrapper in ["core.sh", "tier.sh"] {
@@ -441,7 +459,7 @@ fn family_check_passes_a_clean_caller_and_refuses_each_kind_of_copy() {
     fs::create_dir_all(calls.root.join(".github/workflows")).unwrap();
     fs::write(
         calls.root.join(".github/workflows/ci.yml"),
-        "jobs:\n  t:\n    steps:\n      # see scripts/semver-check.sh\n      - run: bash scripts/test-floor.sh debug 1\n      - run: bash scripts/core.sh test-floor debug 1\n      - run: scripts/tier.sh unit unit 10 100 -- cargo test\n",
+        "jobs:\n  t:\n    steps:\n      # see scripts/semver-check.sh\n      - run: bash scripts/test-floor.sh debug 1\n      - run: bash scripts/check-c-abi-symbols.sh libx.a include/x.h\n      - run: bash scripts/core.sh test-floor debug 1\n      - run: scripts/tier.sh unit unit 10 100 -- cargo test\n",
     )
     .unwrap();
     let out = calls.core(&["family-check"], &[]);
@@ -449,6 +467,7 @@ fn family_check_passes_a_clean_caller_and_refuses_each_kind_of_copy() {
     let said = String::from_utf8_lossy(&out.stdout);
     for expected in [
         "bash scripts/test-floor.sh debug 1",
+        "bash scripts/check-c-abi-symbols.sh libx.a include/x.h",
         "bash scripts/core.sh test-floor debug 1",
         "scripts/tier.sh unit unit 10 100",
     ] {
