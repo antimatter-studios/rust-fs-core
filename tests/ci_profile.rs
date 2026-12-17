@@ -5038,10 +5038,10 @@ fn decide_script(job: &Yaml) -> Option<String> {
 /// What the decide step writes as `run=` for one event, run under bash
 /// exactly as the runner runs it.
 fn decide(script: &str, event: &str, draft: &str, labelled: &str) -> String {
-    let dir = std::env::temp_dir().join(format!(
-        "ci-profile-decide-{}-{event}-{draft}-{labelled}",
-        std::process::id()
-    ));
+    // Unique per call: the tests that call this run in parallel.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("ci-profile-decide-{}-{call}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("make a scratch directory");
     let output = dir.join("output");
     let summary = dir.join("summary");
