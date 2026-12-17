@@ -31,7 +31,9 @@ with open(chores_path, encoding="utf-8") as handle:
 
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Jobs that judge or classify the others and check nothing in the tree.
-NOT_A_CHECK = {"changes", "ci-ok"}
+# run-pipeline decides whether a run does the work; ci_profile.rs runs its
+# decide step for every event, and prove has no work to mirror.
+NOT_A_CHECK = {"changes", "ci-ok", "run-pipeline"}
 
 
 def split(line):
