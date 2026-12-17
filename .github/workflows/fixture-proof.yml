@@ -12,7 +12,9 @@ jobs:
   # The run-pipeline gate (#640), as in ci.yml: a draft without the label
   # `run-pipeline:true` takes no runner here.
   run-pipeline:
-    runs-on: antimatter-vps-gate
+    # A hosted runner: the gate runner's job-started hook refuses any job
+    # not named gate or <work job>-gate, and this job is named run-pipeline.
+    runs-on: ubuntu-latest
     timeout-minutes: 1
     outputs:
       run: ${{ steps.decide.outputs.run }}

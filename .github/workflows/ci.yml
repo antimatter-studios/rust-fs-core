@@ -49,7 +49,9 @@ jobs:
   # pipeline, so its red commit can be shown red; marking it ready runs
   # everything. tests/ci_profile.rs runs the decide step for every event.
   run-pipeline:
-    runs-on: antimatter-vps-gate
+    # A hosted runner: the gate runner's job-started hook refuses any job
+    # not named gate or <work job>-gate, and this job is named run-pipeline.
+    runs-on: ubuntu-latest
     timeout-minutes: 1
     outputs:
       run: ${{ steps.decide.outputs.run }}
