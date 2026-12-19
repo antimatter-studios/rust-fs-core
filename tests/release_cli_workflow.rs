@@ -893,6 +893,33 @@ fn tag_version_gaps(yaml: &str) -> Vec<String> {
                 "job {name} writes notes/release-notes.md from the CHANGELOG but never from `{NOTES}` when {opted_in} is set"
             ));
         }
+        // The attach job waits for the `release-notes` artifact, so a job
+        // that uploads it must write the fragment notes first: an upload
+        // before the fragment step fails on a missing file when the tag is
+        // the version, and no asset (including linux-arm64) attaches.
+        let uploads_notes = |step: &Yaml| {
+            uses(step).starts_with("actions/upload-artifact@")
+                && step
+                    .as_mapping_get("with")
+                    .and_then(|w| w.as_mapping_get("name"))
+                    .and_then(Yaml::as_str)
+                    == Some("release-notes")
+        };
+        for (at, step) in steps[..build].iter().enumerate() {
+            if uploads_notes(step) {
+                let wrote_before = steps[..at].iter().any(|s| {
+                    runs(s, NOTES)
+                        && commands(s)
+                            .iter()
+                            .any(|c| c.contains("notes/release-notes.md"))
+                });
+                if !wrote_before {
+                    gaps.push(format!(
+                        "job {name} uploads the release notes before `{NOTES}` writes them when {opted_in} is set"
+                    ));
+                }
+            }
+        }
     }
     gaps
 }
@@ -947,4 +974,26 @@ fn the_tag_version_reader_discriminates() {
         ),
         "but never from `bash ../rust-fs-core/scripts/release-notes.sh`",
     );
+    // The release-notes artifact uploaded before the tag-version fragment
+    // step writes it: the upload fails on a missing file, so no release
+    // attaches any leg, linux-arm64 included.
+    let upload_at = good
+        .find("      - name: keep the notes for the attach job\n")
+        .expect("the notes upload step");
+    let upload_end = upload_at
+        + good[upload_at..]
+            .find("\n\n")
+            .expect("the upload step ends")
+        + 1;
+    let upload = &good[upload_at..upload_end];
+    let notes_at = good
+        .find("      - name: the tag is the version, and its fragment the notes\n")
+        .expect("the fragment notes step");
+    let moved = format!(
+        "{}{}{}",
+        &good[..notes_at],
+        upload,
+        &good[notes_at..upload_at]
+    );
+    expect(moved, "uploads the release notes before");
 }
