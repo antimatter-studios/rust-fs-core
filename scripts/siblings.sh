@@ -240,6 +240,32 @@ while [ $# -gt 0 ]; do
             die "$dir cannot fetch $ref from $url."
         pin="$(git -C "$dir" rev-parse 'FETCH_HEAD^{commit}')"
         pin="$(verify_expected "$dir" "$name" "$ref" "$pin")" || exit 1
+        want="$(expected_of "$name")"
+        if [ -n "$want" ]; then
+            # --expect names the exact commit: neither origin/main nor the
+            # tag's newer tip may stand in for it.
+            if [ "$(git -C "$dir" rev-parse HEAD)" = "$pin" ]; then
+                echo "siblings: $name at $ref ($dir)"
+                continue
+            fi
+            current="$(git -C "$dir" rev-parse --abbrev-ref HEAD)"
+            if [ "$current" = "main" ] &&
+                git -C "$dir" merge --ff-only --quiet "$pin" 2>/dev/null; then
+                echo "siblings: $name fast-forwarded to $(git -C "$dir" rev-parse --short HEAD) ($dir)"
+                continue
+            fi
+            if [ "$current" = "HEAD" ] &&
+                git -C "$dir" checkout --quiet --detach "$pin"; then
+                echo "siblings: $name moved to $(git -C "$dir" rev-parse --short HEAD) ($dir)"
+                continue
+            fi
+            {
+                echo "siblings: $name is on '$current' and is not at $ref; this task will not move it."
+                echo "          It is one checkout shared by every crate here -- move it yourself."
+                worktrees_of "$dir"
+            } >&2
+            exit 1
+        fi
         if git -C "$dir" merge-base --is-ancestor "$pin" HEAD; then
             echo "siblings: $name at or ahead of $ref ($dir)"
             continue
