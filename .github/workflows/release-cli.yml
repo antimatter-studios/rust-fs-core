@@ -284,14 +284,6 @@ jobs:
           tag: ${{ github.ref_name }}
           output-file: notes/release-notes.md
 
-      - name: keep the notes for the attach job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release-notes
-          path: notes/release-notes.md
-          if-no-files-found: error
-          retention-days: 7
-
       # WHERE THE TAGS ARE THE VERSION, git holds a placeholder: the tag's
       # version goes into this checkout before the build, so the binary answers
       # --version with the tag and package-cli.sh finds the two agreeing. The
@@ -305,6 +297,14 @@ jobs:
           bash ../rust-fs-core/scripts/release-set-version.sh "$GITHUB_REF_NAME"
           mkdir -p notes
           bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
+
+      - name: keep the notes for the attach job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-notes
+          path: notes/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
         with:
