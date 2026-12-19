@@ -294,6 +294,37 @@ status=$?
 [ ! -e "$EXPECT_DIR/.git" ] || [ "$(git -C "$EXPECT_DIR" rev-parse --verify -q HEAD || true)" = "" ] ||
     bad "a refused --expect left a checkout at a commit"
 
+# 8d. An existing sibling on main that is behind the named commit moves to the
+#     named commit itself, not to the newer tip origin/main carries. The named
+#     commit is still in latest's history, behind the tag and main.
+EXPECT_UP="$SANDBOX/harness-expect-up"
+git init -q -b main "$EXPECT_UP"
+git -C "$EXPECT_UP" commit -q --allow-empty -m one
+EXPECT_BASE="$(sha "$EXPECT_UP")"
+git -C "$EXPECT_UP" commit -q --allow-empty -m two
+EXPECT_NAMED="$(sha "$EXPECT_UP")"
+git -C "$EXPECT_UP" commit -q --allow-empty -m three
+git -C "$EXPECT_UP" tag latest
+git -C "$EXPECT_UP" commit -q --allow-empty -m four
+EXPECT_MIRROR="$SANDBOX/harness-expect-mirror.git"
+git clone -q --mirror "$EXPECT_UP" "$EXPECT_MIRROR"
+git -C "$EXPECT_MIRROR" config uploadpack.allowReachableSHA1InWant false
+git -C "$EXPECT_MIRROR" config uploadpack.allowAnySHA1InWant false
+EXPECT_MIRROR_URL="file://$EXPECT_MIRROR"
+EXPECT_EXISTING="$WORK/harness-expect-existing"
+EXPECT_EXISTING_NAME="$(basename "$EXPECT_EXISTING")"
+git init -q -b main "$EXPECT_EXISTING"
+git -C "$EXPECT_EXISTING" remote add origin "$EXPECT_MIRROR_URL"
+git -C "$EXPECT_EXISTING" fetch -q origin main
+git -C "$EXPECT_EXISTING" reset -q --hard "$EXPECT_BASE"
+out="$(v0 env FS_CORE_CALLER="$CALLER" bash "$REPO/scripts/siblings.sh" \
+    --expect "$EXPECT_EXISTING_NAME=$EXPECT_NAMED" "$EXPECT_EXISTING_NAME" "$EXPECT_MIRROR_URL" latest 2>&1)"
+status=$?
+[ "$status" -eq 0 ] ||
+    bad "--expect on an existing main sibling behind the named commit failed: $out"
+[ "$(sha "$EXPECT_EXISTING" 2>/dev/null)" = "$EXPECT_NAMED" ] &&
+    ok || bad "an existing main sibling did not reach the named commit: $out"
+
 # 9. core.sh reads ../rust-fs-core, from a worktree as well as the main
 #    checkout: the one checkout, not a copy inside the worktree.
 mkdir -p "$SHARED/scripts"
