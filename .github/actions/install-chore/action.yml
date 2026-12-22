@@ -53,14 +53,41 @@ description: >-
 # whole job non-gating, which is a different decision with its own cost --
 # see `chore help ci-gate`.
 #
-# AN OUTAGE. Two things moved here from the harness's copy of this
-# installer when the consumers came to use this one. The release's files are
-# fetched through the REST API's asset endpoint when the release download
-# fails, and both ways are tried again after 60, 120 and 180 seconds. The
-# storage host answered HTTP 504 for minutes on 2026-11-09 while curl's
-# retries span seconds, and two CI jobs failed before anything they were
-# testing ran (fs-linux-test-harness#212). A missing asset still fails at
-# once: the API reads the release and says it does not have that platform.
+# AN OUTAGE. Every way to a release ends at one host: the release download
+# and the REST API's asset endpoint both redirect to
+# release-assets.githubusercontent.com. It answered HTTP 504 for minutes on
+# 2026-11-09, and two CI jobs failed before anything they were testing ran
+# (fs-linux-test-harness#212). No retry gets around that, so a tarball that
+# passed its release's checksums.txt is kept in actions/cache, which is
+# served from elsewhere, with its version and that SHA-256:
+#
+#   - The newest release is always tried first, and installed when it
+#     downloads. The kept copy never stands in for a healthy download.
+#   - When the newest cannot be named or downloaded, the most recent copy
+#     kept for this os and arch is installed at once, with a warning that
+#     names its version and the reason.
+#   - With no usable copy, both ways are tried again after 60, 120 and 180
+#     seconds, and then the job fails.
+#
+# A missing asset still fails at once, and so does a download that does not
+# match its checksum.
+#
+# WHAT THE KEPT SHA-256 PROVES: that the copy is the one that was verified,
+# undamaged. It is kept beside the tarball, so it does not defend against
+# somebody who can write this repository's cache. Only runs on the default
+# branch write the entries other branches read.
+#
+# WHO CAN READ A COPY. GitHub serves an entry to the ref that saved it and,
+# from the default branch, to every ref. So a run on `main` must have
+# installed chore, and within the last seven days, when GitHub drops an
+# unused entry. A repository whose main runs are rarer calls
+# .github/workflows/keep-chore.yml on a schedule. Not covered: the first run
+# of a repository or platform that has no entry yet, a repository that has
+# used up its cache quota, and an outage of the cache service as well.
+#
+# The cache path is inside the workspace because an entry is found by its
+# path as written: under RUNNER_TEMP, our runners and GitHub's could not
+# read each other's entries. The last step removes it.
 
 inputs:
   destination:
@@ -79,209 +106,43 @@ outputs:
 runs:
   using: composite
   steps:
+    - id: fetch
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" fetch
+    # Is this version kept already? Asking also keeps the entry in use.
+    - id: lookup
+      if: steps.fetch.outputs.downloaded == 'true'
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .install-chore-cache
+        key: ${{ steps.fetch.outputs.key }}
+        lookup-only: true
+    - id: restore
+      if: steps.fetch.outputs.downloaded == 'false'
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .install-chore-cache
+        key: ${{ steps.fetch.outputs.key }}
+        restore-keys: ${{ steps.fetch.outputs.prefix }}
     - id: install
       shell: bash
       env:
         CHORE_DESTINATION: ${{ inputs.destination }}
+        CHORE_DOWNLOADED: ${{ steps.fetch.outputs.downloaded }}
         GH_TOKEN: ${{ github.token }}
-      run: |
-        set -euo pipefail
-
-        case "$(uname -s)" in
-            Linux)  os=linux ;;
-            Darwin) os=darwin ;;
-            *)
-                echo "::error::chore publishes linux and darwin builds only, and this" \
-                     "runner reports $(uname -s). Guard the step with" \
-                     "\`if: runner.os != 'Windows'\` and do whatever it was going to do" \
-                     "another way." >&2
-                exit 1
-                ;;
-        esac
-        # The release names these `x86_64` and `arm64`. `uname -m` says
-        # `arm64` on darwin and `aarch64` on linux for the same machine,
-        # and `amd64` is what people type from memory -- getting this
-        # wrong is the 404 in chore#52.
-        case "$(uname -m)" in
-            x86_64 | amd64)  arch=x86_64 ;;
-            aarch64 | arm64) arch=arm64 ;;
-            *)
-                echo "::error::no chore build for $(uname -m)" >&2
-                exit 1
-                ;;
-        esac
-
-        repo="https://github.com/antimatter-studios/chore"
-        api_base="${GITHUB_API_URL:-https://api.github.com}/repos/antimatter-studios/chore"
-
-        # GitHub's release download answers an occasional HTTP 500, and a
-        # proxy in front of it answers 502, so every fetch retries on any
-        # error. curl's retries span seconds; the ladder below is what
-        # covers an outage that lasts minutes.
-        download() {
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$@"
-        }
-        # A GitHub REST API call, authenticated with the job's token when it
-        # has one. The token never reaches the storage host a call
-        # redirects to, because curl drops an Authorization header when a
-        # redirect changes host.
-        rest() {
-            if [ -n "${GH_TOKEN:-}" ]; then
-                download -H "Authorization: Bearer $GH_TOKEN" "$@"
-            else
-                download "$@"
-            fi
-        }
-
-        # ONE FETCH IS NOT ENOUGH FOR AN OUTAGE. On 2026-11-09 the storage
-        # host answered HTTP 504 to every attempt at the release download
-        # for minutes, and curl's five retries span seconds, so both CI
-        # jobs that hit it failed before anything they were testing ran
-        # (fs-linux-test-harness#212). Its installer therefore waits and
-        # tries the whole thing again, six minutes in all, and that ladder
-        # is folded in here: one copy of the installer is the whole point,
-        # so it keeps the one behaviour a consumer used to get from the
-        # harness's copy.
-        ladder() {
-            local what="$1" wait
-            shift
-            for wait in 60 120 180 ""; do
-                if "$@"; then return 0; fi
-                [ -n "$wait" ] || break
-                echo "::warning::$what; trying again in ${wait}s" >&2
-                sleep "$wait"
-            done
-            return 1
-        }
-
-        # WHICH RELEASE. `releases/latest` redirects to the newest tag, and
-        # the redirect's target is what names it, so nothing here holds a
-        # version that can disagree with the release the files come from.
-        # The redirect is retried like any download; when a proxy drops it
-        # instead, the REST API names the same release as a document.
-        name_tag() {
-            local redirect json
-            redirect="$(download -o /dev/null -w '%{url_effective}' \
-                "$repo/releases/latest" || true)"
-            case "$redirect" in
-                */releases/tag/v[0-9]*) tag="${redirect##*/}"; return 0 ;;
-            esac
-            json="$(rest -H 'Accept: application/vnd.github+json' \
-                "$api_base/releases/latest" || true)"
-            tag="$(printf '%s' "$json" |
-                sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-            case "$tag" in
-                v[0-9]*) return 0 ;;
-            esac
-            tag=""
-            return 1
-        }
-        tag=""
-        ladder "the newest chore release cannot be named" name_tag || {
-            echo "::error::the newest chore release cannot be named: the" \
-                 "\`releases/latest\` redirect and the REST API both named nothing" \
-                 "after six minutes of trying. Chore has released nothing, or" \
-                 "both endpoints are down -- there is no version input to fall" \
-                 "back on." >&2
-            exit 1
-        }
-        version="${tag#v}"
-
-        # Both files come from the tag the redirect named, not from
-        # `latest/download` a second time: a release published between the
-        # two fetches would make the tarball and its checksum describe
-        # different releases, and the check would fail for no fault of ours.
-        base="$repo/releases/download/$tag"
-        tarball="chore-${version}-${os}-${arch}.tar.gz"
-        work="${RUNNER_TEMP:-$(mktemp -d)}/install-chore"
-        mkdir -p "$work"
-
-        # one attempt at a release file, then the same file through the
-        # REST API's asset endpoint. A release download that fails on its
-        # own is answered that way without a wait; both paths redirect to
-        # the same storage host, so an outage there fails both at once and
-        # is the ladder's to cover.
-        release_json=""
-        try_asset() {
-            local name="$1" out="$2" url
-            # `curl -f` turns a 404 into a non-zero exit instead of a 9-byte
-            # "Not Found" that `tar` then fails to read, which is the
-            # failure that reads as a corrupt archive.
-            if download -o "$out" "$base/$name"; then
-                return 0
-            fi
-            echo "::warning::the release download of $name failed; fetching it through the GitHub REST API" >&2
-            if [ -z "$release_json" ]; then
-                release_json="$(rest -H 'Accept: application/vnd.github+json' \
-                    "$api_base/releases/tags/$tag")" || {
-                    release_json=""
-                    echo "the REST API lookup of $tag failed" >&2
-                    return 1
-                }
-            fi
-            # The asset's own API url, which comes before its name in each
-            # asset. awk reads to the end, so no writer in the pipe dies of
-            # SIGPIPE.
-            url="$(printf '%s\n' "$release_json" | tr ',{}[]' '\n\n\n\n\n' |
-                awk -v want="$name" '
-                    { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
-                    /^"url": *"[^"]*\/releases\/assets\/[0-9]+"$/ {
-                        u = $0; sub(/^"url": *"/, "", u); sub(/"$/, "", u)
-                    }
-                    /^"name": *"/ {
-                        n = $0; sub(/^"name": *"/, "", n); sub(/"$/, "", n)
-                        if (n == want && u != "" && !found) { print u; found = 1 }
-                    }')"
-            # A release the API read and does not have this asset for is a
-            # definite answer, not something to wait on: it does not
-            # publish this platform.
-            [ -n "$url" ] || {
-                echo "::error::$tag has no asset named $name -- it does not" \
-                     "publish ${os}-${arch}." >&2
-                exit 1
-            }
-            rest -H 'Accept: application/octet-stream' -o "$out" "$url"
-        }
-
-        ladder "every path to $tarball failed" try_asset "$tarball" "$work/$tarball" || {
-            echo "::error::cannot download $tarball from $base -- does $tag" \
-                 "publish ${os}-${arch}?" >&2
-            exit 1
-        }
-        ladder "every path to checksums.txt failed" try_asset checksums.txt "$work/checksums.txt" || {
-            echo "::error::cannot download checksums.txt from $base" >&2
-            exit 1
-        }
-
-        # macOS has no sha256sum; `shasum -a 256` reads the same format.
-        # Verified rather than trusted: the tarball is fetched over the
-        # network into a job that then runs it.
-        if command -v sha256sum >/dev/null 2>&1; then
-            check() { sha256sum -c -; }
-        else
-            check() { shasum -a 256 -c -; }
-        fi
-        line="$(grep " ${tarball}\$" "$work/checksums.txt" || true)"
-        [ -n "$line" ] || {
-            echo "::error::$tarball is not listed in checksums.txt for $tag" >&2
-            exit 1
-        }
-        (cd "$work" && printf '%s\n' "$line" | check)
-
-        tar -xzf "$work/$tarball" -C "$work"
-        bin="$(find "$work" -type f -name chore -perm -u+x | head -1)"
-        [ -n "$bin" ] || {
-            echo "::error::no chore binary inside $tarball" >&2
-            exit 1
-        }
-
-        dest="${CHORE_DESTINATION:-$HOME/.local/bin}"
-        # mkdir THEN install, because BSD install has no -D: on macOS
-        # `install -D` is an unknown option, not a request to make the parent.
-        mkdir -p "$dest"
-        install -m 0755 "$bin" "$dest/chore"
-        echo "$dest" >> "$GITHUB_PATH"
-
-        echo "path=$dest/chore" >> "$GITHUB_OUTPUT"
-        echo "version=$("$dest/chore" --version | head -1)" >> "$GITHUB_OUTPUT"
-        "$dest/chore" --version | head -1
+      run: bash "$GITHUB_ACTION_PATH/install.sh" install
+    # Only a tarball that was downloaded and verified in this run is kept.
+    - id: save
+      if: steps.install.outputs.fresh == 'true' && steps.lookup.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .install-chore-cache
+        key: ${{ steps.install.outputs.key }}
+    - if: always()
+      shell: bash
+      run: rm -rf "${GITHUB_WORKSPACE:?}/.install-chore-cache"
