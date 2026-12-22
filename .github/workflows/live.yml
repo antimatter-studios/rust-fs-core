@@ -19,6 +19,8 @@ jobs:
       OUTPUT_BUDGET_FAIL_TAIL: '200'
     steps:
     - uses: actions/checkout@v4
+    - name: The tree is the pull request's, without this workflow
+      run: git rm -q .github/workflows/live.yml && git -c user.name=ci -c user.email=ci@localhost commit -qm "the tree under test"
     - name: Sample the memory the job holds
       run: scripts/job-memory.sh start
     - name: Ensure the C toolchain is installed
@@ -57,6 +59,8 @@ jobs:
       FLTH_ENGINE: qemu
     steps:
     - uses: actions/checkout@v4
+    - name: The tree is the pull request's, without this workflow
+      run: git rm -q .github/workflows/live.yml && git -c user.name=ci -c user.email=ci@localhost commit -qm "the tree under test"
     - name: Sample the memory the job holds
       run: scripts/job-memory.sh start
     - name: Ensure the C toolchain is installed

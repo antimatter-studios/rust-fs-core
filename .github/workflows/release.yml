@@ -1,0 +1,266 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The ZFS profile needs linux-x64-kvm. VPS runners lack KVM, and the
+  # gate falls back to GitHub's ubuntu-24.04 when no KVM runner is available.
+  # tests/module_loading_jobs_hosted.rs holds this.
+  test-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  test:
+    name: test
+    needs: test-gate
+    runs-on: ${{ needs.test-gate.outputs.runner }}
+    # Carry the Linux privilege acknowledgement into both test tiers.
+    env:
+      AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
+      FLTH_ENGINE: qemu
+    steps:
+      - uses: actions/checkout@v5
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-packages.sh --via sudo build-essential
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: clippy
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+      - name: verify packaged output-budget script
+        shell: bash
+        run: |
+          files="$(cargo package --locked --list)"
+          grep -Fqx 'scripts/output-budget.sh' <<<"$files" || {
+            echo 'package omits scripts/output-budget.sh' >&2
+            exit 1
+          }
+
+      - name: verify tag matches Cargo.toml version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crate_ver=$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"(.*)"/\1/')
+          if [ "$tag" != "$crate_ver" ]; then
+            echo "tag $tag does not match Cargo.toml version $crate_ver" >&2
+            exit 1
+          fi
+
+      - uses: ./.github/actions/zfs-guest
+      # THE FLOORS AND BUDGETS OF ci.yml AND chores.yml (#516), which
+      # tests/ci_profile.rs holds. The debug tier runs libtest with --quiet,
+      # a dot per test instead of a line: listing every test it printed 1187
+      # lines / 71,046 bytes (run 45857521244, test / ubuntu-latest), too
+      # close to the 1200-line budget of that time (#518). The debug budget is
+      # 700 / 35,000 (#520): passing quiet jobs printed at most 353 lines /
+      # 13,971 bytes with a warm cache (ci.yml run 46199581974, macos-latest);
+      # a cold run is estimated at no more than about 490 / 25,000.
+      - name: test (debug, quiet and budgeted)
+        shell: bash .github/actions/zfs-guest/shell.sh {0}
+        run: |
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers -- --quiet
+          bash scripts/core.sh test-floor debug 488
+          bash scripts/transfer-floors.sh debug
+      # A RELEASE-PROFILE RUN, DECIDED IN #111. The profile published is
+      # the release one, and optimisation can change behaviour the debug
+      # run never sees: `debug_assert!` bodies vanish, overflow wraps.
+      # It runs here, on a tag, not in ci.yml, so pull requests don't pay
+      # for a second full suite.
+      #
+      # Do NOT set EXPECT_OVERFLOW_CHECKS on this run. Overflow checks are
+      # meant to be off under --release, so the handshake would arm an
+      # assertion that fails every green run. tests/ci_profile.rs refuses
+      # that combination.
+      - name: test (release, quiet and budgeted)
+        shell: bash .github/actions/zfs-guest/shell.sh {0}
+        run: |
+          bash scripts/tier.sh "test (release)" release 1000 60000 -- cargo test --locked --release --all-targets --features cli,layers -- --quiet
+          bash scripts/core.sh test-floor release 488
+          bash scripts/transfer-floors.sh release
+      - name: Destroy the ZFS guest
+        if: always() && env.FLTH_VM_PROFILE == 'zfs'
+        run: bash .github/actions/zfs-guest/destroy.sh
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug release
+      - name: keep the full test transcripts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier-logs-release
+          path: tmp/logs/
+          if-no-files-found: warn
+          retention-days: 14
+      # Twice: once as a consumer's static library builds this crate (no
+      # features), and once with the `cli` feature the tools turn on, so a
+      # lint in either shape is caught.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  publish-gate:
+    needs: test
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  publish:
+    name: publish to crates.io
+    needs: [test, publish-gate]
+    runs-on: ${{ needs.publish-gate.outputs.runner }}
+    environment: release
+    # The only job with any write grant, because it is the only one that
+    # needs one: an OIDC token for crates.io trusted publishing and for
+    # signing the attestation, the attestation store, and the release the
+    # .crate is attached to.
+    permissions:
+      id-token: write
+      attestations: write
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-packages.sh --via sudo build-essential
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-27
+        with:
+          toolchain: 1.95.0
+
+      # PROVENANCE. A version on crates.io says nothing about where it was
+      # built, so the crate is packaged here, checked after the publish
+      # against the checksum crates.io serves, and only then attested and
+      # attached to the GitHub release for the tag. Packaged on every run,
+      # published or not, so a re-run of a tag whose publish succeeded but
+      # whose attestation did not can still finish the job. The same
+      # packaging `cargo publish` does, and cargo's archive is
+      # reproducible: the file `cargo publish` uploads is this one.
+      # THE NOTES BEFORE THE UPLOAD: the release body is this version's
+      # CHANGELOG section, from github-guard's changelog extraction through
+      # agent-skills' changelog-notes action (the same code the pre-push guard
+      # checks the tag with). A tag the CHANGELOG does not describe stops
+      # here, before crates.io has anything.
+      - name: the CHANGELOG describes this version
+        uses: antimatter-studios/agent-skills/.github/actions/changelog-notes@ed0b96812c5908478dcd84543debf4d5f8bf87e3
+        with:
+          tag: ${{ github.ref_name }}
+          output-file: ${{ runner.temp }}/release-notes.md
+
+      - name: package the crate
+        shell: bash
+        run: cargo package --no-verify
+
+      # ALREADY PUBLISHED IS NOT A FAILURE. A crate's first
+      # version under a new name cannot come from here: trusted publishing
+      # needs the crate to exist before its publisher can be registered, so
+      # that version is published by hand from this tag's commit. The run
+      # then has nothing to upload, and the checksum step below still holds
+      # the version crates.io serves to the archive built here, so a hand
+      # publish of anything else fails this job.
+      - name: is this version already on crates.io
+        id: published
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="$(grep -m1 '^name = ' Cargo.toml | sed 's/name = //; s/"//g')"
+          version="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = //; s/"//g')"
+          code="$(curl -s -o /dev/null -w '%{http_code}' \
+            -A "${GITHUB_REPOSITORY} release (github.com/${GITHUB_REPOSITORY})" \
+            "https://crates.io/api/v1/crates/$name/$version")"
+          echo "crates.io answered $code for $name $version"
+          if [ "$code" = 200 ]; then echo "already=true" >> "$GITHUB_OUTPUT"; else echo "already=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: rust-lang/crates-io-auth-action@bbd81622f20ce9e2dd9622e3218b975523e45bbe # v1.0.4
+        if: steps.published.outputs.already != 'true'
+        id: auth
+
+      - name: cargo publish
+        if: steps.published.outputs.already != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish
+
+      # Nothing is attested on trust: the file is compared with the
+      # checksum crates.io records for this version, so the attestation
+      # speaks for the crates.io download, not merely for a file that was
+      # on this runner (scripts/crate-is-on-crates-io.sh, which every
+      # repository's release job runs; scripts/release-gate.sh holds them to it).
+      - name: the packaged crate is the one crates.io serves
+        shell: bash
+        run: bash scripts/crate-is-on-crates-io.sh
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: target/package/*.crate
+
+      # So `gh attestation verify` has a file to check that anyone can
+      # fetch beside the tag, and so the crates.io download can be
+      # compared with it.
+      - name: attach the crate to the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+          gh release upload "$GITHUB_REF_NAME" target/package/*.crate --clobber
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096

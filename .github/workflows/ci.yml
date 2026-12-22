@@ -1,0 +1,862 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
+  # The merge queue's run: main plus the queued pull requests, the run that
+  # decides whether they land. The queue reads ci-ok only from a workflow
+  # that triggers here.
+  merge_group:
+  # By hand, on any branch: a full-pipeline run of a ref no pull request
+  # covers. A dispatch has no range to diff, so the changes job answers true
+  # and it is the full pipeline. A pull request's red evidence is not made
+  # this way: it is the pull request's own run while its title starts "red:"
+  # (agent-core v8).
+  # tests/scripts/test-ci-dispatch.sh fails if either stops being so.
+  workflow_dispatch:
+env:
+  CARGO_TERM_COLOR: always
+  # The privilege prefix `scripts/ci-ensure-packages.sh --via` takes. The
+  # script installs as the caller it was given, so it never elevates on its
+  # own: every Linux job here runs as a user with passwordless sudo, and a
+  # caller that is already root passes an empty string instead.
+  CI_APT_WRAPPER: sudo
+  # ci-ok-gate only picks ci-ok's runner and carries `if: always()` like ci-ok;
+  # it is not a job whose result the aggregate judges.
+  CI_GATE_NON_GATING: ci-ok-gate
+# Read-only unless a job asks for more. This repository's default token
+# is read-write, and a workflow that declares nothing inherits it, so every
+# job here would otherwise hold a write token beside actions it does not
+# pin.
+permissions:
+  contents: read
+
+jobs:
+  # Does this change need the full pipeline? scripts/code-changed.sh reads
+  # the change's paths and says false only when every one is documentation.
+  # The change is the pull request's diff, the merge queue group's (its
+  # base_sha to its head_sha: what the queue is about to land), or a push to
+  # main's (before to after); a push it cannot diff, and a dispatch, run
+  # everything. The test matrix and coverage run only when the answer is
+  # true, and ci-ok accepts their skip when, and only when, it is false.
+  # THE RUN-PIPELINE GATE (#640, the owner's decision of 2026-12-17). The
+  # one place a run decides whether it does the work: every other job is
+  # gated on this answer. It says false only for a pull request that is a
+  # draft without the label `run-pipeline:true`; then nothing else takes a
+  # runner, and ci-ok FAILS, naming why, because a skipped required check
+  # reads as passing (go-networkfs#172). The label runs a draft's whole
+  # pipeline, so its red commit can be shown red; marking it ready runs
+  # everything. tests/ci_profile.rs runs the decide step for every event.
+  run-pipeline:
+    # A hosted runner: the gate runner's job-started hook refuses any job
+    # not named gate or <work job>-gate, and this job is named run-pipeline.
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'run-pipeline:true') }}
+        run: |
+          # Default: run. Only a draft without the label is held back.
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$LABELLED" != true ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "run-pipeline=$run (event=$EVENT draft=$DRAFT label=$LABELLED)" >> "$GITHUB_STEP_SUMMARY"
+
+  changes-gate:
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  changes:
+    if: needs.run-pipeline.outputs.run == 'true'
+    name: changes (does this need the full pipeline?)
+    needs: [run-pipeline, changes-gate]
+    runs-on: ${{ needs.changes-gate.outputs.runner }}
+    outputs:
+      code: ${{ steps.c.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Classify the change
+        id: c
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          range=
+          case "$EVENT" in
+            pull_request) range="$PR_BASE...$PR_HEAD" ;;
+            merge_group) range="$MQ_BASE...$MQ_HEAD" ;;
+            push)
+              case "$REF" in
+                refs/heads/*)
+                  if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] &&
+                    git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+                    range="$PUSH_BEFORE...$PUSH_AFTER"
+                  fi ;;
+              esac ;;
+          esac
+          if [ -n "$range" ]; then
+            git diff --name-only "$range" | tee changed.txt
+            code="$(bash scripts/code-changed.sh < changed.txt)"
+          else
+            code=true
+          fi
+          echo "code=$code ($EVENT${range:+ $range})"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  # The test suite runs once per platform, as three jobs rather than a matrix,
+  # so each platform has its own gate and picks its own runner. On Linux the
+  # `coverage` job IS that run: it runs the debug tier's selection (every
+  # target, features cli,layers,test-support, overflow checks on, the same
+  # floors) inside the ZFS guest, instrumented. `test / ubuntu-latest` ran the
+  # same tests a second time in a second guest, so it now keeps only what
+  # coverage cannot do: the plain build, clippy in both shapes and the docs.
+  # Without a guest it needs no KVM, so it asks the gate for linux-x64.
+  # IS CARGO.LOCK BEHIND A RELEASE? The manifest asks for this crate as "0",
+  # so the version a build uses lives in Cargo.lock and nothing in the tree
+  # moves when this crate publishes: every test keeps passing against a release
+  # from weeks ago. This job reads the lockfile out loud, where there is cargo
+  # and a network, and names every package it is behind.
+  are-dependency-updated-gate:
+    if: needs.changes.outputs.code == 'true'
+    needs: [changes]
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  are-dependency-updated:
+    name: are-dependency-updated
+    needs: [changes, are-dependency-updated-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.are-dependency-updated-gate.outputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Every dependency is the newest published release
+        run: bash scripts/check-dependencies.sh
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  test-linux-gate:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  test-linux:
+    name: test / ubuntu-latest
+    needs: [changes, test-linux-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.test-linux-gate.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: clippy, rustfmt
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: verify the packaged family scripts
+        # `chore check:package` runs the same script.
+        shell: bash
+        run: bash scripts/package-contents.sh
+      - run: cargo build --locked --all-targets
+      # Twice: once as a consumer's static library builds this crate (no
+      # features), and once with the `cli` feature the tools turn on, so a
+      # lint in either shape is caught.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+      # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
+      # reaches main unseen unless warnings are denied here. Two did (#88).
+      # Declared through `env:` rather than an inline `VAR=... cargo doc`
+      # because this job also runs on windows-latest.
+      - run: cargo doc --no-deps --locked --features cli,layers
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  test-macos-gate:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick macos-arm64
+
+  test-macos:
+    name: test / macos-latest
+    needs: [changes, test-macos-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.test-macos-gate.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: C toolchain for the gated runner
+        if: runner.os == 'Linux' && runner.environment == 'self-hosted'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: clippy, rustfmt
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: verify the packaged family scripts
+        # `chore check:package` runs the same script.
+        shell: bash
+        run: bash scripts/package-contents.sh
+      - run: cargo build --locked --all-targets
+      # AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP ACKNOWLEDGES A REAL GAP.
+      # tests/device_node_size.rs covers the Linux device-size probe's
+      # success path with a loop device, and losetup needs root, which
+      # this runner is not. Without this the test FAILS rather than
+      # skipping quietly -- libtest discards a passing test's output, so
+      # a printed "skipped" line reaches nobody.
+      #
+      # What is still covered on this runner: the probe's FAILURE path,
+      # via /dev/zero, which needs no privileges. What is not: the
+      # success path, i.e. BLKGETSIZE64 returning a real size. macOS
+      # covers its own equivalent in full, unprivileged, via hdiutil.
+      #
+      # To close this rather than acknowledge it, run the suite as root.
+      # EXPECT_OVERFLOW_CHECKS ARMS THE ONE CHECK A TEXT SCAN CANNOT DO.
+      # This run has no `--release`, so overflow-checks are on, and it is
+      # what makes every arithmetic test in this crate mean anything.
+      # Measured: a temporary `black_box(250u8) + black_box(10u8)`
+      # panicked under `cargo test --locked` and passed under `cargo test
+      # --locked --release`.
+      #
+      # The variable tells `overflow_checks::the_build_the_gate_asked_to
+      # _check_does_check` in src/lib.rs that THIS is the run that must
+      # trap an overflow -- asking the build directly rather than
+      # inferring it from which spellings of "disabled" happen to be
+      # absent from Cargo.toml. It is declared here rather than inline as
+      # `VAR=1 cargo test` because this job also runs on windows-latest,
+      # where that prefix is a PowerShell syntax error.
+      #
+      # Do not add `--release` to this run, and do not drop the variable:
+      # tests/ci_profile.rs reads this file and fails if no `cargo test`
+      # in it runs without `--release` while setting this. See #90.
+      - name: test (quiet, budgeted, with an executed-test floor)
+        shell: bash
+        run: |
+          # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
+          bash scripts/core.sh test-floor debug 488
+          bash scripts/transfer-floors.sh debug
+        env:
+          AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
+          EXPECT_OVERFLOW_CHECKS: "1"
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
+      - name: keep the full test transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier-logs-test-macos-latest
+          path: tmp/logs/
+          if-no-files-found: warn
+          retention-days: 7
+      # Twice: once as a consumer's static library builds this crate (no
+      # features), and once with the `cli` feature the tools turn on, so a
+      # lint in either shape is caught.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+      # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
+      # reaches main unseen unless warnings are denied here. Two did (#88).
+      # Declared through `env:` rather than an inline `VAR=... cargo doc`
+      # because this job also runs on windows-latest.
+      - run: cargo doc --no-deps --locked --features cli,layers
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  test-windows-gate:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick windows-x64
+
+  test-windows:
+    name: test / windows-latest
+    needs: [changes, test-windows-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.test-windows-gate.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: clippy, rustfmt
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: verify the packaged family scripts
+        # `chore check:package` runs the same script.
+        shell: bash
+        run: bash scripts/package-contents.sh
+      - run: cargo build --locked --all-targets
+      # AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP ACKNOWLEDGES A REAL GAP.
+      # tests/device_node_size.rs covers the Linux device-size probe's
+      # success path with a loop device, and losetup needs root, which
+      # this runner is not. Without this the test FAILS rather than
+      # skipping quietly -- libtest discards a passing test's output, so
+      # a printed "skipped" line reaches nobody.
+      #
+      # What is still covered on this runner: the probe's FAILURE path,
+      # via /dev/zero, which needs no privileges. What is not: the
+      # success path, i.e. BLKGETSIZE64 returning a real size. macOS
+      # covers its own equivalent in full, unprivileged, via hdiutil.
+      #
+      # To close this rather than acknowledge it, run the suite as root.
+      # EXPECT_OVERFLOW_CHECKS ARMS THE ONE CHECK A TEXT SCAN CANNOT DO.
+      # This run has no `--release`, so overflow-checks are on, and it is
+      # what makes every arithmetic test in this crate mean anything.
+      # Measured: a temporary `black_box(250u8) + black_box(10u8)`
+      # panicked under `cargo test --locked` and passed under `cargo test
+      # --locked --release`.
+      #
+      # The variable tells `overflow_checks::the_build_the_gate_asked_to
+      # _check_does_check` in src/lib.rs that THIS is the run that must
+      # trap an overflow -- asking the build directly rather than
+      # inferring it from which spellings of "disabled" happen to be
+      # absent from Cargo.toml. It is declared here rather than inline as
+      # `VAR=1 cargo test` because this job also runs on windows-latest,
+      # where that prefix is a PowerShell syntax error.
+      #
+      # Do not add `--release` to this run, and do not drop the variable:
+      # tests/ci_profile.rs reads this file and fails if no `cargo test`
+      # in it runs without `--release` while setting this. See #90.
+      - name: test (quiet, budgeted, with an executed-test floor)
+        shell: bash
+        run: |
+          # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
+          # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
+          bash scripts/core.sh test-floor debug 488
+          bash scripts/transfer-floors.sh debug
+        env:
+          AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
+          EXPECT_OVERFLOW_CHECKS: "1"
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh debug
+      - name: keep the full test transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier-logs-test-windows-latest
+          path: tmp/logs/
+          if-no-files-found: warn
+          retention-days: 7
+      # Twice: once as a consumer's static library builds this crate (no
+      # features), and once with the `cli` feature the tools turn on, so a
+      # lint in either shape is caught.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+      # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
+      # reaches main unseen unless warnings are denied here. Two did (#88).
+      # Declared through `env:` rather than an inline `VAR=... cargo doc`
+      # because this job also runs on windows-latest.
+      - run: cargo doc --no-deps --locked --features cli,layers
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  fmt-gate:
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  fmt:
+    if: needs.run-pipeline.outputs.run == 'true'
+    name: fmt
+    needs: [run-pipeline, fmt-gate]
+    runs-on: ${{ needs.fmt-gate.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: rustfmt
+      - name: PyYAML for the gate scripts (absent on the self-hosted image)
+        if: runner.environment == 'self-hosted'
+        run: python3 -c 'import yaml' 2>/dev/null || bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" python3-yaml
+      - run: cargo fmt --check
+      - name: the one required check stands for every job
+        run: bash scripts/check-ready-ci-gate.sh
+      - name: the release workflow attests the crate it publishes
+        run: bash scripts/core.sh release-gate
+      - name: the agent guide carries the shared block
+        # AGENTS.md embeds agent-core, byte-identical with every sibling. This
+        # runs the script directly rather than through `chore lint`, because
+        # CI here does not install chore -- a guard wired only into a task
+        # nothing runs is a guard that reports protection it is not providing.
+        run: scripts/agents-core-check.sh
+      - name: unreleased changelog entries are fragments
+        # agent-core v6: a pull request adds changelog.d/<branch>.md instead of
+        # editing CHANGELOG.md, and a release gathers them. Direct, like the
+        # check above, so it is enforced where chore is not installed.
+        run: scripts/changelog-check.sh
+      - name: the shell tests
+        # Every tests/scripts/*.sh, so a new one is gated by being added. Plain
+        # scripts rather than cargo tests, so they cannot count towards the
+        # executed-test floor.
+        shell: bash
+        run: for t in tests/scripts/*.sh; do bash "$t" || exit 1; done
+  # The ZFS profile needs linux-x64-kvm. VPS runners lack KVM, and the
+  # gate falls back to GitHub's ubuntu-24.04 when no KVM runner is available.
+  # tests/module_loading_jobs_hosted.rs holds this.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+  coverage-gate:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  coverage:
+    name: coverage
+    needs: [changes, coverage-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.coverage-gate.outputs.runner }}
+    env:
+      FLTH_ENGINE: qemu
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: clippy, rustfmt, llvm-tools-preview
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: verify the packaged family scripts
+        # `chore check:package` runs the same script.
+        shell: bash
+        run: bash scripts/package-contents.sh
+      # When the release storage is down, the action below only retries it until
+      # the job times out, so the tool is built from crates.io instead (#657).
+      - id: outage
+        uses: ./.github/actions/cargo-tool-outage
+        with:
+          tool: cargo-llvm-cov
+      - uses: taiki-e/install-action@cargo-llvm-cov
+        if: steps.outage.outputs.installed != 'true'
+      - uses: ./.github/actions/zfs-guest
+        with:
+          oracle-only: "true"
+      # `-C link-dead-code` keeps every function in the library and in every
+      # test binary. Without it llvm-cov warns of mismatched data and leaves
+      # those functions out of the report (#443);
+      # tests/ci_coverage_links_dead_code.rs says why and holds it here.
+      #
+      # This is Linux's only run of the suite. It selects what the debug tier
+      # selects on macOS and Windows -- every target, and test-support, whose
+      # 24 library tests it did not run before -- and llvm-cov builds the dev
+      # profile, so overflow checks are on and EXPECT_OVERFLOW_CHECKS arms the
+      # check in src/lib.rs here too.
+      - name: coverage (quiet, budgeted, fail under 90%)
+        shell: bash
+        run: |
+          bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --locked --all-targets --features cli,layers,test-support --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
+          bash scripts/core.sh test-floor coverage 488
+          bash scripts/transfer-floors.sh coverage
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash .github/actions/zfs-guest/ci-runner.sh
+          FS_CORE_SPLIT_MAIN: "1"
+          CARGO_BUILD_JOBS: "2"
+          RUST_TEST_THREADS: "4"
+          AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
+          # Exercise the debug overflow probe in the instrumented build.
+          EXPECT_OVERFLOW_CHECKS: "1"
+          RUSTFLAGS: "-C link-dead-code"
+      - name: Destroy the ZFS guest
+        if: always() && env.FLTH_VM_PROFILE == 'zfs'
+        run: bash .github/actions/zfs-guest/destroy.sh
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. A tier run with --quiet names
+      # only its failures, so each of its targets is listed by its result
+      # counts. It reads the tier logs and runs nothing, and it runs after a
+      # failing tier too, when the names of what failed matter most. A
+      # missing or incomplete log fails the step. The sizes it prints last
+      # are what the build holds on this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/tier-outcomes.sh coverage
+      - name: keep the coverage transcript and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-evidence
+          path: |
+            tmp/logs/
+            target/llvm-cov/html/
+          if-no-files-found: warn
+          retention-days: 14
+      # Twice: once as a consumer's static library builds this crate (no
+      # features), and once with the `cli` feature the tools turn on, so a
+      # lint in either shape is caught.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+      # `cargo doc` EXITS 0 ON WARNINGS, so an unresolved intra-doc link
+      # reaches main unseen unless warnings are denied here. Two did (#88).
+      - run: cargo doc --no-deps --locked --features cli,layers
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  msrv-gate:
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  msrv:
+    if: needs.run-pipeline.outputs.run == 'true'
+    # Keep the package's declared rust-version honest. This checks the full
+    # production feature surface (including `cli`) at the oldest supported
+    # compiler, independently of the pinned development toolchain above.
+    name: msrv (Rust 1.89)
+    needs: [run-pipeline, msrv-gate]
+    runs-on: ${{ needs.msrv-gate.outputs.runner }}
+    env:
+      # The cache calls bare rustc, so override the development toolchain
+      # from rust-toolchain.toml for every step in this job.
+      RUSTUP_TOOLCHAIN: "1.89.0"
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.89.0
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      # `+1.89.0`, not the default: rust-toolchain.toml pins the development
+      # toolchain, and a toolchain file overrides rustup's default, so a bare
+      # `cargo` here checked with 1.95 and never with 1.89 (#401).
+      - run: cargo +1.89.0 check --locked --all-features
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+  semver-gate:
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  semver:
+    if: needs.run-pipeline.outputs.run == 'true'
+    # `chore check:semver`, spelled out because CI here does not install
+    # chore: this tree's public API against the newest version on crates.io,
+    # refusing a break the version in Cargo.toml does not declare. Why, and
+    # what it cannot see, is at the top of scripts/semver-check.sh.
+    name: semver (public API against crates.io)
+    runs-on: ${{ needs.semver-gate.outputs.runner }}
+    timeout-minutes: 30
+    needs: [run-pipeline, semver-gate]
+    env:
+      # The version scripts/semver-check.sh expects. A prebuilt binary,
+      # checksum-verified by the action, rather than a ten-minute build.
+      CARGO_SEMVER_CHECKS_VERSION: "0.50.0"
+      # A failing tier prints only its verdict by default. Here the tail IS
+      # the answer -- which items broke -- so it is printed in full.
+      OUTPUT_BUDGET_FAIL_TAIL: "200"
+    steps:
+      - uses: actions/checkout@v4
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - name: Ensure the C toolchain is installed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      # The cache holds the cargo registry and git checkouts, never target/:
+      # each job builds this crate and its dependencies itself (#534). The
+      # prefix is new, so no older entry with target/ in it is restored.
+      # tests/scripts/ci-cache-no-target.sh holds this.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          prefix-key: v0-rust-deps
+          # A queue run's save is readable by no other run.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      # When the release storage is down, the action below only retries it until
+      # the job times out, so the tool is built from crates.io instead (#657).
+      - id: outage
+        uses: ./.github/actions/cargo-tool-outage
+        with:
+          tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
+      - uses: taiki-e/install-action@v2
+        if: steps.outage.outputs.installed != 'true'
+        with:
+          tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
+      - name: semver (quiet, budgeted)
+        shell: bash
+        run: bash scripts/tier.sh semver semver 40 4000 -- bash scripts/core.sh semver-check
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        if: always()
+        run: scripts/job-memory.sh report 4096
+
+
+  ci-ok-gate:
+    if: (needs.run-pipeline.outputs.run == 'true') && always()
+    needs: [run-pipeline, changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver]
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  ci-ok:
+    name: ci-ok
+    # THE ONE REQUIRED CHECK (#154). Branch protection used to name five
+    # contexts by hand -- `fmt`, `coverage` and the three `test / <os>`
+    # matrix legs. Requiring this gate instead means a runner can be added
+    # to the matrix, or `coverage` renamed, or a job split in two, without
+    # leaving a required check that never reports -- which GitHub reads as
+    # permanently pending, with enforce_admins on and nothing to point at.
+    # It is also the only shape in which a job-level `if:` is safe.
+    #
+    # It runs no tests itself, deliberately: it is a claim about the other
+    # jobs, so it must not be able to pass work of its own off as theirs.
+    # That is also why tests/ci_acknowledges_the_privilege_gap.rs does not
+    # ask it for AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP -- it never runs the
+    # suite, so it has no privilege gap to acknowledge.
+    if: always()
+    needs: [run-pipeline, changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, test-windows-gate, test-windows, fmt-gate, fmt, coverage-gate, coverage, msrv-gate, msrv, semver-gate, semver, are-dependency-updated-gate, are-dependency-updated, ci-ok-gate]
+    runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
+    steps:
+      - name: Every job ran and succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # false only for a change to documentation alone: then, and only
+          # then, a skipped job is not a failed one.
+          CODE: ${{ needs.changes.outputs.code }}
+          # run-pipeline's answer (#640). Not true means the pipeline did not
+          # run -- a draft without the label -- and that is a failure, never a
+          # skip: a skipped required check reads as passing.
+          RUN: ${{ needs.run-pipeline.outputs.run }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN" != true ]; then
+            echo "::error::the pipeline did not run (a draft without the run-pipeline:true label); add the label to run it, or mark the pull request ready for review"
+            exit 1
+          fi
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "code changed: $CODE"
+          bad="$(echo "$NEEDS" | jq -r --arg code "$CODE" '[to_entries[] | select(.value.result != "success" and ($code != "false" or .value.result != "skipped")) | .key] | join(", ")')"
+          if [ -n "$bad" ]; then
+            echo "::error::not green: $bad (failed, cancelled or skipped)"
+            exit 1
+          fi
+          echo "all required jobs succeeded"

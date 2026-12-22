@@ -1,0 +1,39 @@
+name: keep-chore
+
+# A COPY OF CHORE ON THE DEFAULT BRANCH, FOR AN OUTAGE. install-chore falls
+# back on the last tarball it verified when the release storage is down
+# (fs-linux-test-harness#212). GitHub serves a cache entry to every branch
+# only when the default branch saved it, and drops one nothing has used for
+# seven days. A repository whose runs on main are rarer than that, or which
+# installs chore there on only one platform, calls this on a schedule:
+#
+#   name: keep-chore
+#   on:
+#     schedule:
+#       - cron: '23 2 * * 1,4'
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#   jobs:
+#     keep:
+#       uses: antimatter-studios/rust-fs-core/.github/workflows/keep-chore.yml@latest
+#
+# GitHub's own runners, one per platform the family's jobs install chore on.
+# Installing is the whole job: the action keeps what it verified.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  keep:
+    name: keep chore (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
