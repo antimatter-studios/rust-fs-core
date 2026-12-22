@@ -281,6 +281,13 @@ pub(super) fn decide<I: PartialEq>(
     Ok(state)
 }
 
+/// The volume serial number and file index every name of the file at `path`
+/// shares, when it has more than one name.
+#[cfg(windows)]
+pub(super) fn shared_identity(path: &std::path::Path) -> io::Result<Option<(u32, u64)>> {
+    probe::shared_identity(path)
+}
+
 /// Snapshots the host's volumes and attached virtual disks and decides the
 /// mount state of `image`. Any failed query fails closed, naming the query.
 #[cfg(windows)]
@@ -307,7 +314,7 @@ mod probe {
     use super::{decide, device, Attached, Device, MountState, Target, Volume};
 
     /// A file by volume serial number and file index.
-    type Identity = (u32, u64);
+    pub(super) type Identity = (u32, u64);
     type Handle = *mut c_void;
 
     const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
@@ -452,6 +459,24 @@ mod probe {
     }
 
     fn identity(file: &File, path: &Path) -> io::Result<Identity> {
+        information(file, path).map(|information| information.identity())
+    }
+
+    /// The identity every name of the file at `path` shares, when it has
+    /// more than one name.
+    pub(super) fn shared_identity(path: &Path) -> io::Result<Option<Identity>> {
+        let information = information(&open_query(path)?, path)?;
+        Ok((information.links > 1).then(|| information.identity()))
+    }
+
+    impl FileInformation {
+        fn identity(&self) -> Identity {
+            let index = u64::from(self.index_high) << 32 | u64::from(self.index_low);
+            (self.volume_serial, index)
+        }
+    }
+
+    fn information(file: &File, path: &Path) -> io::Result<FileInformation> {
         let mut information = FileInformation::default();
         // SAFETY: the live File supplies a valid handle and the C-layout
         // structure is writable for the duration of the call.
@@ -461,8 +486,7 @@ mod probe {
                 path.display()
             )));
         }
-        let index = u64::from(information.index_high) << 32 | u64::from(information.index_low);
-        Ok((information.volume_serial, index))
+        Ok(information)
     }
 
     fn volume_name(root: &str) -> io::Result<String> {
