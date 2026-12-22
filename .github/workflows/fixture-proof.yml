@@ -5,6 +5,13 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   merge_group:
 
+# As in ci.yml: a newer run of a pull request cancels the older one, and every
+# other run is a group of its own. tests/scripts/test-superseded-runs.sh holds
+# this.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'run-pipeline:true')) && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

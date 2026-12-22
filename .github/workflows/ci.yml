@@ -15,6 +15,17 @@ on:
   # (agent-core v8).
   # tests/scripts/test-ci-dispatch.sh fails if either stops being so.
   workflow_dispatch:
+# A newer run of a pull request cancels the older one, whose jobs hold places in
+# the queue for runners. Every other run is a group of its own, so nothing
+# cancels or replaces it: GitHub keeps one waiting run per group, even with
+# cancelling off. That covers a push, the merge queue and a manual run; the run
+# of a pull request titled "red:", which is the evidence that its test fails;
+# and a run the run-pipeline gate below holds back, which does no work and must
+# not cancel one that does. The draft and label test here is that gate's.
+# tests/scripts/test-superseded-runs.sh holds this.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'run-pipeline:true')) && github.ref || github.run_id }}
+  cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   # The privilege prefix `scripts/ci-ensure-packages.sh --via` takes. The
