@@ -1,0 +1,90 @@
+name: Install jq
+description: >-
+  Install the newest published jq from its release, checksum-verified against
+  that release's own checksums, and put it on PATH. An outage of the release
+  storage installs the last copy this verified.
+
+# ONE COPY OF THIS (#660). GitHub-hosted Windows runners need jq downloaded
+# for the CLI tests, and several repositories each wrote the download, the
+# verification and the outage handling out for themselves. A consumer needs
+# nothing but the step:
+#
+#   - uses: antimatter-studios/rust-fs-core/.github/actions/install-jq@latest
+#
+# It runs on Windows, Linux and macOS, x64 and arm64.
+#
+# THERE IS NO VERSION INPUT. The newest release is resolved at run time and
+# checked against the sha256sum.txt it publishes. The version used is in the
+# `version` output, the log and the run's summary.
+#
+# AN OUTAGE. Every release file is served by one host, which can answer
+# HTTP 504 for longer than any retry lasts. So the verified copy is kept in
+# actions/cache, which is served from elsewhere:
+#
+#   - The newest release is always tried first.
+#   - When it cannot be named or downloaded, the most recent kept copy is
+#     installed at once, if it passes its SHA-256 again, with a warning that
+#     names its version and the reason.
+#   - With no usable copy, the download is tried again after 60, 120 and 180
+#     seconds, and then the job fails.
+#
+# A download that fails its checksum fails the job at once, and so does a
+# release that has no file for the runner: no kept copy hides either.
+#
+# WHAT THE KEPT SHA-256 PROVES: that the copy is undamaged. It is kept beside
+# the copy, so it is no defence against somebody who can write the cache.
+#
+# WHO CAN READ A COPY. One saved by a pull request or a merge queue branch is
+# readable from that branch alone; one saved by the default branch is readable
+# from every branch, until nothing has used it for seven days. A repository
+# whose runs on `main` do not install jq calls .github/workflows/keep-jq.yml.
+
+outputs:
+  version:
+    description: The version that was installed, as `jq --version` reports it.
+    value: ${{ steps.install.outputs.version }}
+  path:
+    description: Absolute path of the installed binary.
+    value: ${{ steps.install.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: fetch
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" fetch
+    # Is this version kept already? Asking also keeps the entry in use.
+    - id: lookup
+      if: steps.fetch.outputs.downloaded == 'true'
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .install-jq-cache
+        key: ${{ steps.fetch.outputs.key }}
+        lookup-only: true
+    - id: restore
+      if: steps.fetch.outputs.downloaded == 'false'
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .install-jq-cache
+        key: ${{ steps.fetch.outputs.key }}
+        restore-keys: ${{ steps.fetch.outputs.prefix }}
+    - id: install
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" install
+    # Only a copy that was downloaded and verified in this run is kept.
+    - id: save
+      if: steps.install.outputs.fresh == 'true' && steps.lookup.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .install-jq-cache
+        key: ${{ steps.install.outputs.key }}
+    - if: always()
+      shell: bash
+      run: rm -rf "${GITHUB_WORKSPACE:?}/.install-jq-cache"
