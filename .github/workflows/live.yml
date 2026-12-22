@@ -1,0 +1,134 @@
+name: live outage proof
+'on':
+  push:
+    branches:
+    - test/cargo-tool-outage-live
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CI_APT_WRAPPER: sudo
+  CI_GATE_NON_GATING: ci-ok-gate
+jobs:
+  semver:
+    name: semver (public API against crates.io)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_SEMVER_CHECKS_VERSION: 0.50.0
+      OUTPUT_BUDGET_FAIL_TAIL: '200'
+    steps:
+    - uses: actions/checkout@v4
+    - name: Sample the memory the job holds
+      run: scripts/job-memory.sh start
+    - name: Ensure the C toolchain is installed
+      if: runner.os == 'Linux'
+      run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: 1.95.0
+    - name: The release storage answers 504
+      run: bash .github/outage.sh
+    - id: outage
+      uses: ./.github/actions/cargo-tool-outage
+      with:
+        tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
+    - uses: taiki-e/install-action@v2
+      if: steps.outage.outputs.installed != 'true'
+      with:
+        tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
+    - name: semver (quiet, budgeted)
+      shell: bash
+      run: bash scripts/tier.sh semver semver 40 4000 -- bash scripts/core.sh semver-check
+    - name: Memory the job held
+      if: always()
+      run: scripts/job-memory.sh report 4096
+    - name: The action was skipped
+      if: always()
+      run: 'test "${{ steps.outage.outputs.installed }}" = true
+
+        curl -s -o /dev/null -w "%{http_code}\n" https://release-assets.githubusercontent.com/ | grep -x 504
+
+        '
+  coverage:
+    name: coverage
+    runs-on: ubuntu-24.04
+    env:
+      FLTH_ENGINE: qemu
+    steps:
+    - uses: actions/checkout@v4
+    - name: Sample the memory the job holds
+      run: scripts/job-memory.sh start
+    - name: Ensure the C toolchain is installed
+      if: runner.os == 'Linux'
+      run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: 1.95.0
+        components: clippy, rustfmt, llvm-tools-preview
+    - name: verify the packaged family scripts
+      shell: bash
+      run: bash scripts/package-contents.sh
+    - name: The release storage answers 504
+      run: bash .github/outage.sh
+    - id: outage
+      uses: ./.github/actions/cargo-tool-outage
+      with:
+        tool: cargo-llvm-cov
+    - uses: taiki-e/install-action@cargo-llvm-cov
+      if: steps.outage.outputs.installed != 'true'
+    - uses: ./.github/actions/zfs-guest
+      with:
+        oracle-only: 'true'
+    - name: coverage (quiet, budgeted, fail under 90%)
+      shell: bash
+      run: 'bash scripts/tier.sh coverage coverage 1200 70000 -- cargo llvm-cov --locked --all-targets --features cli,layers,test-support --html --output-dir target/llvm-cov --fail-under-lines 90 -- --quiet
+
+        bash scripts/core.sh test-floor coverage 488
+
+        bash scripts/transfer-floors.sh coverage
+
+        '
+      env:
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash .github/actions/zfs-guest/ci-runner.sh
+        FS_CORE_SPLIT_MAIN: '1'
+        CARGO_BUILD_JOBS: '2'
+        RUST_TEST_THREADS: '4'
+        AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: '1'
+        EXPECT_OVERFLOW_CHECKS: '1'
+        RUSTFLAGS: -C link-dead-code
+    - name: Destroy the ZFS guest
+      if: always() && env.FLTH_VM_PROFILE == 'zfs'
+      run: bash .github/actions/zfs-guest/destroy.sh
+    - name: List every test's outcome
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: bash scripts/tier-outcomes.sh coverage
+    - name: keep the coverage transcript and report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: coverage-evidence
+        path: 'tmp/logs/
+
+          target/llvm-cov/html/
+
+          '
+        if-no-files-found: warn
+        retention-days: 14
+    - run: cargo clippy --locked --all-targets -- -D warnings
+    - run: cargo clippy --locked --all-targets --features cli,layers -- -D warnings
+    - run: cargo doc --no-deps --locked --features cli,layers
+      env:
+        RUSTDOCFLAGS: -D warnings
+    - name: Memory the job held
+      if: always()
+      run: scripts/job-memory.sh report 4096
+    - name: The action was skipped
+      if: always()
+      run: 'test "${{ steps.outage.outputs.installed }}" = true
+
+        curl -s -o /dev/null -w "%{http_code}\n" https://release-assets.githubusercontent.com/ | grep -x 504
+
+        '
+    timeout-minutes: 60
