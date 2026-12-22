@@ -24,6 +24,13 @@ mod windows_mount;
 #[cfg(windows)]
 use windows_mount as host_mount;
 
+/// The identity every name of the file at `path` shares, when it has more
+/// than one name.
+#[cfg(windows)]
+pub(super) fn shared_file_identity(path: &Path) -> std::io::Result<Option<(u32, u64)>> {
+    host_mount::shared_identity(path)
+}
+
 /// A non-blocking lock on the backing image or device, independent of its
 /// partition offset. Keep the guard alive through the entire transfer.
 ///

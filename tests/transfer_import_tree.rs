@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::SystemTime;
 
 #[derive(Default)]
@@ -368,7 +368,7 @@ fn a_regular_file_uses_the_checked_transaction_without_recursive() {
 }
 
 /// The in-memory sink with every optional metadata capability switched on.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Default)]
 struct Capable {
     inner: Sink,
@@ -376,7 +376,7 @@ struct Capable {
     symbolic_links: BTreeMap<PathBuf, PathBuf>,
     times: Vec<(PathBuf, Option<SystemTime>, Option<SystemTime>)>,
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl FileSink for Capable {
     fn stage(&mut self, path: &Path, replace: bool) -> Result<(), CliError> {
         self.inner.stage(path, replace)
@@ -397,7 +397,7 @@ impl FileSink for Capable {
         self.inner.abort()
     }
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl TreeSink for Capable {
     fn format_name(&self) -> &str {
         "memfs"
@@ -462,7 +462,7 @@ fn metadata_tree(tag: &str) -> (Local, SystemTime) {
     );
     (local, pinned)
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn preserve_everything() -> ImportTreeOptions {
     let m = Command::new("import")
         .args(transfer::import_args_with_tree())
@@ -490,6 +490,35 @@ fn status_of(out: &Outcome, destination: &str) -> (String, String) {
         item[start..start + item[start..].find('"').unwrap()].to_string()
     };
     (field("status"), field("reason"))
+}
+/// `--preserve=links` on every host that has hard links: the names of one
+/// file arrive as one copy and links to it, not as a copy each.
+#[cfg(any(unix, windows))]
+#[test]
+fn the_names_of_one_host_file_arrive_as_hard_links() {
+    let local = Local::new("one-file");
+    fs::create_dir(local.0.join("d")).unwrap();
+    fs::write(local.0.join("a"), b"shared bytes").unwrap();
+    fs::hard_link(local.0.join("a"), local.0.join("b")).unwrap();
+    fs::hard_link(local.0.join("a"), local.0.join("d/c")).unwrap();
+    // The same bytes under a name of their own are another file.
+    fs::write(local.0.join("e"), b"shared bytes").unwrap();
+    let mut sink = Capable::default();
+    let request = ImportRequest {
+        input: Input::File(local.0.clone()),
+        path: "/dest".into(),
+        replace: false,
+    };
+    let out = transfer::import_tree(&request, Some(&mut sink), preserve_everything()).unwrap();
+    assert_eq!(out.code, 0, "{}", out.report.as_ref().unwrap().to_compact());
+    assert_eq!(count(&out, "completed"), 6);
+    assert_eq!(
+        sink.inner.files.len(),
+        2,
+        "one copy of the shared file, and the other file"
+    );
+    assert_eq!(sink.hard_links.len(), 2, "{:?}", sink.hard_links);
+    assert!(sink.inner.files.contains_key(Path::new("/dest/e")));
 }
 #[cfg(unix)]
 #[test]

@@ -251,7 +251,16 @@ pub(super) fn import_tree_recorded(
             if m.is_file() && copy_options.sparse.preserve_sparse && !sink.supports_sparse() {
                 return Err(unsupported(sink.format_name(), "sparse files"));
             }
-            let inode = file_identity(&m).filter(|_| options.preserve_links && m.is_file());
+            let inode = if options.preserve_links && m.is_file() {
+                file_identity(&local, &m).map_err(|e| {
+                    CliError::failed(format!(
+                        "{}: read the file's identity: {e}",
+                        local.display()
+                    ))
+                })?
+            } else {
+                None
+            };
             if let Some(existing) = inode.and_then(|id| linked.get(&id)) {
                 return sink.create_hard_link(&dest, existing);
             }
@@ -466,17 +475,25 @@ fn set_times(
     sink.set_times(dest, metadata.accessed().ok(), metadata.modified().ok())
 }
 
-/// The host identity shared by every hard link to one file, where the host
-/// exposes it; elsewhere each name is imported as an independent copy.
-fn file_identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+/// The host identity shared by every hard link to one file, for a file with
+/// more than one name. On a host that is neither Unix nor Windows there is
+/// none to read, and each name is imported as an independent copy.
+fn file_identity(path: &Path, metadata: &fs::Metadata) -> std::io::Result<Option<(u64, u64)>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        (metadata.nlink() > 1).then(|| (metadata.dev(), metadata.ino()))
+        let _ = path;
+        Ok((metadata.nlink() > 1).then(|| (metadata.dev(), metadata.ino())))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = metadata;
-        None
+        let identity = super::image_lock::shared_file_identity(path)?;
+        Ok(identity.map(|(volume, index)| (u64::from(volume), index)))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, metadata);
+        Ok(None)
     }
 }
