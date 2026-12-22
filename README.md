@@ -277,14 +277,22 @@ something other than that release fails the check. A repository that needs a
 particular `chore` pins it where its own `chores.yml` already says which
 version the tests ran against.
 
-An outage of the release storage still stops the install, but not at the
-first bad answer. The files come through the REST API's asset endpoint when
-the release download fails, and both ways are tried again after 60, 120 and
-180 seconds, six minutes in all: on 2026-11-09 that host answered HTTP 504
-for minutes while `curl --retry` spans seconds, and two CI jobs failed
+An outage of the release storage installs the last verified copy instead.
+The release download and the REST API's asset endpoint end at the same host,
+and on 2026-11-09 it answered HTTP 504 for minutes, so two CI jobs failed
 before anything they were testing ran (`fs-linux-test-harness#212`). A
-release that does not publish the runner's platform still fails at once,
-because the API reads the release and says so.
+tarball that passed its `checksums.txt` is therefore kept in `actions/cache`
+with its version and SHA-256. The newest release is still tried first; when it
+cannot be named or downloaded, the most recent copy kept for the runner's os
+and arch is checked against that SHA-256 and installed, with a warning naming
+its version and the reason. With no usable copy, both ways are tried again
+after 60, 120 and 180 seconds, and then the job fails. A release that does not
+publish the runner's platform still fails at once.
+
+Only a copy saved by a run on the default branch serves every branch, and
+GitHub drops one unused for seven days. A repository whose `main` runs are
+rarer calls `.github/workflows/keep-chore.yml` on a schedule; that file shows
+the caller.
 
 ## Roadmap
 

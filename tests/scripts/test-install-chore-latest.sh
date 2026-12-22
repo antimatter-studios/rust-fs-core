@@ -36,10 +36,15 @@ python3 -c 'import yaml' 2>/dev/null || {
 }
 [ -f "$ACTION" ] || { echo "FAIL  $ACTION is missing" >&2; exit 1; }
 
-python3 - "$ACTION" <<'PY'
+SCRIPT="$REPO/.github/actions/install-chore/install.sh"
+[ -f "$SCRIPT" ] || { echo "FAIL  $SCRIPT is missing" >&2; exit 1; }
+
+# The action's steps run install.sh, so its text stands in for the run block
+# every check below reads and every mutation breaks.
+python3 - "$ACTION" "$SCRIPT" <<'PY'
 import sys, yaml
 
-action = sys.argv[1]
+action, script = sys.argv[1:]
 
 
 def checks(doc, quiet=False):
@@ -87,7 +92,11 @@ def checks(doc, quiet=False):
 
 
 doc = yaml.safe_load(open(action)) or {}
-run = doc["runs"]["steps"][0]["run"]
+for mode in ("fetch", "install"):
+    called = f'bash "$GITHUB_ACTION_PATH/install.sh" {mode}'
+    if not any(s.get("run") == called for s in doc["runs"]["steps"]):
+        sys.exit(f"FAIL  no step of the action runs `{called}`")
+doc["runs"]["steps"][0]["run"] = open(script).read()
 
 # Each mutation breaks one property above, and the same checks must refuse
 # it. A check that passes both the real file and a broken copy checks
