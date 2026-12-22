@@ -1,0 +1,35 @@
+name: install-chore live proof
+on: {push: {branches: [test/install-chore-live]}}
+permissions: {contents: read}
+jobs:
+  gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: {runner: "${{ steps.pick.outputs.runner }}"}
+    steps: [{id: pick, run: runner-gate pick linux-x64}]
+  save:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, macos-latest]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-chore
+      - run: chore --version && git status --short
+  outage:
+    needs: [gate, save]
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, macos-latest, "${{ needs.gate.outputs.runner }}"]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: every curl answers 504
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          printf '#!/bin/sh\necho "curl: (22) 504 injected" >&2\nexit 22\n' > "$RUNNER_TEMP/shim/curl"
+          chmod +x "$RUNNER_TEMP/shim/curl"
+          echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
+      - {id: chore, uses: ./.github/actions/install-chore}
+      - run: |
+          echo "runner=$RUNNER_ENVIRONMENT installed=${{ steps.chore.outputs.version }}"
+          chore --version && test ! -e .install-chore-cache
+        env: {RUNNER_ENVIRONMENT: "${{ runner.environment }}"}
