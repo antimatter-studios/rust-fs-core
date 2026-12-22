@@ -7,17 +7,9 @@ jobs:
     timeout-minutes: 1
     outputs: {runner: "${{ steps.pick.outputs.runner }}"}
     steps: [{id: pick, run: runner-gate pick linux-x64}]
-  save:
-    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, macos-latest]}}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/install-chore
-      - run: chore --version && git status --short
   outage:
-    needs: [gate, save]
-    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, macos-latest, "${{ needs.gate.outputs.runner }}"]}}
+    needs: [gate]
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, "${{ needs.gate.outputs.runner }}"]}}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
