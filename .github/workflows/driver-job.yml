@@ -1141,7 +1141,15 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-cargo-deps-
+      # When the release storage is down, the action below only retries it until
+      # the job times out, so the tool is built from crates.io instead (#657).
+      - name: cargo-semver-checks from crates.io, if the release storage is down
+        id: outage
+        uses: antimatter-studios/rust-fs-core/.github/actions/cargo-tool-outage@latest
+        with:
+          tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
       - name: cargo-semver-checks, at the version the script expects
+        if: steps.outage.outputs.installed != 'true'
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}

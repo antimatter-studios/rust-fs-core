@@ -1,0 +1,50 @@
+name: Cargo tool, during an outage
+description: >-
+  Build a cargo tool from crates.io when GitHub's release storage is down,
+  and do nothing when it is up. Goes before taiki-e/install-action.
+
+# WHY THIS EXISTS (#657). taiki-e/install-action downloads a prebuilt binary
+# from GitHub's release storage. When that host is down it retries the same
+# URL, each time with curl's doubling backoff, and then fails: its
+# `cargo-binstall` and `cargo install` fallbacks are for a tool or platform
+# it does not know. Waiting for it to fail can take the job's whole timeout,
+# so the outage is noticed before it starts:
+#
+#   - id: outage
+#     uses: antimatter-studios/rust-fs-core/.github/actions/cargo-tool-outage@latest
+#     with:
+#       tool: cargo-semver-checks@0.50.0
+#   - uses: taiki-e/install-action@v2
+#     if: steps.outage.outputs.installed != 'true'
+#     with:
+#       tool: cargo-semver-checks@0.50.0
+#
+# Give both steps the same tool. With no version it is the newest release.
+#
+# WHY A BUILD AND NOT A KEPT COPY. crates.io is another host, and cargo
+# checks each crate against the SHA-256 in its index. So nothing is kept that
+# could go stale, be evicted or be missing on a first run. The price is the
+# minutes a build takes, paid only during an outage. The job needs a Rust
+# toolchain and a C compiler before this step.
+#
+# NOT COVERED: an outage that starts after this step has looked, and one of
+# crates.io at the same time, which fails the job here.
+
+inputs:
+  tool:
+    description: The tool to install, as `name` or `name@version`.
+    required: true
+
+outputs:
+  installed:
+    description: "`true` when this step built and installed the tool."
+    value: ${{ steps.tool.outputs.installed }}
+
+runs:
+  using: composite
+  steps:
+    - id: tool
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"

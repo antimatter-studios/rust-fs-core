@@ -187,6 +187,8 @@ src/
 tests/
   cache.rs            CachingDevice + interop tests
 .github/actions/
+  cargo-tool-outage/  builds a cargo tool from crates.io when the release
+                      storage is down
   install-chore/      the composite action that installs `chore` in CI
 ```
 
@@ -203,6 +205,24 @@ denied.
 start, force nothing to the disk (Linux only). It is only for tests that start
 command-line tools and prove nothing about a save; the script says what a repository
 must keep.
+
+`.github/actions/cargo-tool-outage` covers an outage of GitHub's release
+storage for `taiki-e/install-action`, which only retries the host that is down.
+It goes before that action, is given the same tool, and does nothing while the release
+storage answers. During an outage it builds the tool from crates.io, which is
+another host and whose index holds each crate's SHA-256, and the action is
+skipped:
+
+```yaml
+- id: outage
+  uses: antimatter-studios/rust-fs-core/.github/actions/cargo-tool-outage@latest
+  with:
+    tool: cargo-semver-checks@0.50.0
+- uses: taiki-e/install-action@v2
+  if: steps.outage.outputs.installed != 'true'
+  with:
+    tool: cargo-semver-checks@0.50.0
+```
 
 The one required check is `ci-ok`, and it stands for every job — see
 `.github-guard`, which argues why at length. What holds that true is
