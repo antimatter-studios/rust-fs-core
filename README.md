@@ -188,6 +188,8 @@ tests/
   cache.rs            CachingDevice + interop tests
 .github/actions/
   install-chore/      the composite action that installs `chore` in CI
+  cargo-tool-outage/  builds a cargo tool from crates.io when the release
+                      storage is down
 ```
 
 ## The CI gate, and the chore installer
@@ -293,6 +295,24 @@ Only a copy saved by a run on the default branch serves every branch, and
 GitHub drops one unused for seven days. A repository whose `main` runs are
 rarer calls `.github/workflows/keep-chore.yml` on a schedule; that file shows
 the caller.
+
+`.github/actions/cargo-tool-outage` covers the same outage for
+`taiki-e/install-action`, which only retries the host that is down. It goes
+before that action, is given the same tool, and does nothing while the release
+storage answers. During an outage it builds the tool from crates.io, which is
+another host and whose index holds each crate's SHA-256, and the action is
+skipped:
+
+```yaml
+- id: outage
+  uses: antimatter-studios/rust-fs-core/.github/actions/cargo-tool-outage@latest
+  with:
+    tool: cargo-semver-checks@0.50.0
+- uses: taiki-e/install-action@v2
+  if: steps.outage.outputs.installed != 'true'
+  with:
+    tool: cargo-semver-checks@0.50.0
+```
 
 ## Roadmap
 
