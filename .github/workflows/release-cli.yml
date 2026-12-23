@@ -18,6 +18,15 @@ name: release-cli
 #       core-ref: vX.Y.Z
 #       toolchain: 1.95.0
 #       windows: true    # optional, off by default: see the package jobs
+#       crate: true      # optional, off by default: see below
+#
+# THE RELEASE IS PUBLISHED HERE, LAST (#674). A public release is what an
+# install from latest gets, so it must not be public before its tools are
+# attached. A caller that makes the release itself, to attach its .crate,
+# creates it with `gh release create --draft` and sets `crate: true`; the
+# attach job then publishes it once it holds the crate and every tool. The
+# two go together with a pin that has this input: an older release-cli never
+# publishes a draft. A caller that makes no release gets one made here.
 #
 # core-ref names the same tag as the `@<sha>` above. Every script a job runs
 # comes from that clone, not from the caller's checkout, so an older core-ref
@@ -67,6 +76,11 @@ on:
         default: false
       version-from-tag:
         description: The caller's tags are the version (docs/release-by-tag.md). Write the tag's version into the checkout before the build, and take the notes from the tagged pull request's changelog.d/ fragment, not a CHANGELOG section.
+        required: false
+        type: boolean
+        default: false
+      crate:
+        description: The caller attaches its .crate to the release. Refuse to publish the release without it.
         required: false
         type: boolean
         default: false
@@ -855,6 +869,53 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" --notes-file notes/release-notes.md
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes/release-notes.md
+            # A draft: nothing installs from it until the step below.
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes/release-notes.md
           fi
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+
+      # What GitHub stored is read back, not assumed from the upload. A
+      # release that lacks an asset fails here and stays as it was: a draft
+      # for a caller that made one, so the last complete release is still
+      # latest. Re-running this job once the asset is there publishes it.
+      - name: publish the release once it holds every asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS_CRATE: ${{ inputs.crate }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          stored="$(gh release view "$tag" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')"
+          missing=()
+          for asset in dist/*; do
+            grep -qxF -- "${asset##*/}" <<<"$stored" || missing+=("${asset##*/}")
+          done
+          if [ "$NEEDS_CRATE" = true ]; then
+            # By suffix: a crate need not be named for its repository.
+            case "$stored" in
+              *"-${tag#v}.crate"*) ;;
+              *) missing+=("the .crate for ${tag#v}") ;;
+            esac
+          fi
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::release $tag is not published by this job, it lacks: ${missing[*]}" >&2
+            exit 1
+          fi
+
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]; then
+            echo "$tag was already public; its assets are complete"
+            exit 0
+          fi
+
+          # LATEST IS THE HIGHEST VERSION, not the newest publication: a
+          # hotfix of an older version must not take it. Only vX.Y.Z tags
+          # compete, so a pre-release version never becomes latest.
+          published="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')"
+          highest="$(printf '%s\n' "$published" "$tag" | sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' | sort -V | tail -n 1)"
+          latest=false
+          if [ "$highest" = "$tag" ]; then latest=true; fi
+          gh release edit "$tag" --draft=false --latest="$latest"
+          echo "$tag is published (latest: $latest)"
