@@ -89,7 +89,7 @@ jobs:
     outputs:
       code: ${{ steps.c.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -168,7 +168,7 @@ jobs:
     runs-on: ${{ needs.are-dependency-updated-gate.outputs.runner }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
@@ -204,7 +204,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-linux-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
@@ -266,7 +266,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-macos-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
@@ -350,7 +350,7 @@ jobs:
         run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tier-logs-test-macos-latest
           path: tmp/logs/
@@ -391,7 +391,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-windows-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
@@ -472,7 +472,7 @@ jobs:
         run: bash scripts/tier-outcomes.sh debug
       - name: keep the full test transcript
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tier-logs-test-windows-latest
           path: tmp/logs/
@@ -513,7 +513,7 @@ jobs:
     needs: [run-pipeline, fmt-gate]
     runs-on: ${{ needs.fmt-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
@@ -577,7 +577,7 @@ jobs:
     env:
       FLTH_ENGINE: qemu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
@@ -650,7 +650,7 @@ jobs:
         run: bash scripts/tier-outcomes.sh coverage
       - name: keep the coverage transcript and report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-evidence
           path: |
@@ -698,7 +698,7 @@ jobs:
       # from rust-toolchain.toml for every step in this job.
       RUSTUP_TOOLCHAIN: "1.89.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
@@ -758,7 +758,7 @@ jobs:
       # the answer -- which items broke -- so it is printed in full.
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
