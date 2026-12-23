@@ -86,16 +86,17 @@ pub(super) fn query_error(query: String, err: io::Error) -> io::Error {
     )
 }
 
-/// Whether `err` is what a volume answers when it has gone: `ERROR_NO_SUCH_DEVICE` (433),
-/// `ERROR_DEVICE_NOT_CONNECTED` (1167), `ERROR_DEV_NOT_EXIST` (55),
-/// `ERROR_NOT_READY` (21) and `ERROR_INVALID_PARAMETER` (87), which a volume whose
-/// virtual disk is being attached or detached answers too. A drive with no disk in it is
-/// "not ready" too, so the code alone decides nothing: [`snapshot`] leaves a volume out
-/// only if a fresh listing no longer names it, and one still named and still failing is
-/// an error. Not "file not found" or "path not found" (2, 3): the check stays closed
-/// on them.
+/// Whether `err` is what a volume answers when it has gone or is not ready to be asked:
+/// `ERROR_NO_SUCH_DEVICE` (433), `ERROR_DEVICE_NOT_CONNECTED` (1167),
+/// `ERROR_DEV_NOT_EXIST` (55), `ERROR_NOT_READY` (21), `ERROR_INVALID_PARAMETER` (87),
+/// which a volume whose virtual disk is being attached or detached answers too, and
+/// `ERROR_UNRECOGNIZED_VOLUME` (1005), which a new volume answers until it is formatted.
+/// A drive with no disk in it is "not ready" too, and a volume can stay without a file
+/// system, so the code alone decides nothing: [`snapshot`] leaves a volume out only if a
+/// fresh listing no longer names it, and one still named and still failing is an error.
+/// Not "file not found" or "path not found" (2, 3): the check stays closed on them.
 pub(super) fn is_volume_gone(err: &io::Error) -> bool {
-    matches!(system_code(err), Some(433 | 1167 | 55 | 21 | 87))
+    matches!(system_code(err), Some(433 | 1167 | 55 | 21 | 87 | 1005))
 }
 
 /// The system's code in `err`, raw or kept by [`query_error`].
