@@ -603,7 +603,14 @@ jobs:
         # `chore check:package` runs the same script.
         shell: bash
         run: bash scripts/package-contents.sh
+      # When the release storage is down, the action below only retries it until
+      # the job times out, so the tool is built from crates.io instead (#657).
+      - id: outage
+        uses: ./.github/actions/cargo-tool-outage
+        with:
+          tool: cargo-llvm-cov
       - uses: taiki-e/install-action@cargo-llvm-cov
+        if: steps.outage.outputs.installed != 'true'
       - uses: ./.github/actions/zfs-guest
         with:
           oracle-only: "true"
@@ -779,7 +786,14 @@ jobs:
           prefix-key: v0-rust-deps
           # A queue run's save is readable by no other run.
           save-if: ${{ github.event_name != 'merge_group' }}
+      # When the release storage is down, the action below only retries it until
+      # the job times out, so the tool is built from crates.io instead (#657).
+      - id: outage
+        uses: ./.github/actions/cargo-tool-outage
+        with:
+          tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
       - uses: taiki-e/install-action@v2
+        if: steps.outage.outputs.installed != 'true'
         with:
           tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
       - name: semver (quiet, budgeted)
