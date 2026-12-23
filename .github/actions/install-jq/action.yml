@@ -23,7 +23,7 @@ description: >-
 #
 #   - The newest release is always tried first.
 #   - When it cannot be named or downloaded, the most recent kept copy is
-#     installed at once, if it passes its SHA-256 again, with a warning that
+#     installed at once, if its release vouches for it, with a warning that
 #     names its version and the reason.
 #   - With no usable copy, the download is tried again after 60, 120 and 180
 #     seconds, and then the job fails.
@@ -31,8 +31,16 @@ description: >-
 # A download that fails its checksum fails the job at once, and so does a
 # release that has no file for the runner: no kept copy hides either.
 #
-# WHAT THE KEPT SHA-256 PROVES: that the copy is undamaged. It is kept beside
-# the copy, so it is no defence against somebody who can write the cache.
+# WHO VOUCHES FOR A KEPT COPY (#669). Not the SHA-256 kept beside it: that
+# shows damage, but whoever can write the cache can replace both. The copy must
+# match what its release publishes, which is the `digest` the releases API
+# gives, from another host than the files, or else the release's own
+# sha256sum.txt. It is refused when they differ, and when a host answers but
+# gives no SHA-256.
+#
+# When neither host answers, nothing outside the cache can tell a good copy
+# from a replaced one. The copy is then installed on the kept SHA-256 alone,
+# and a warning of its own says so.
 #
 # WHO CAN READ A COPY. One saved by a pull request or a merge queue branch is
 # readable from that branch alone; one saved by the default branch is readable

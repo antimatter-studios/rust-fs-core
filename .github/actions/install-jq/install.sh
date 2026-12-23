@@ -53,16 +53,23 @@ fetch() {
         --connect-timeout 15 --max-time 120 --retry-max-time 60 "$@"
 }
 
+# The token goes to the API and to no other host.
+api() {
+    local auth=() path="$1"
+    shift
+    [ -z "${GH_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GH_TOKEN")
+    fetch ${auth[@]+"${auth[@]}"} "$@" "https://api.github.com/repos/jqlang/jq/releases/$path"
+}
+
 # The redirect of `releases/latest` names the newest tag; the REST API names
 # it when github.com itself is down. Both leave out prereleases.
 version=""
 name_version() {
-    local tag auth=()
+    local tag
     tag="$(fetch -o /dev/null -w '%{url_effective}' "$repo/releases/latest" || true)"
     tag="${tag##*/}"
     if [[ "$tag" != jq-[0-9]* ]]; then
-        [ -z "${GH_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GH_TOKEN")
-        tag="$(fetch ${auth[@]+"${auth[@]}"} https://api.github.com/repos/jqlang/jq/releases/latest |
+        tag="$(api latest |
             sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
     fi
     [[ "$tag" == jq-[0-9]* ]] || return 1
@@ -78,6 +85,8 @@ release_file() {
     return 1
 }
 
+listed_sum() { tr -d '\r' < "$1" | awk -v name="$asset" '$2 == name { print $1 }'; }
+
 # Download the newest and verify it into $fresh. Returns 1 when a host is
 # down, with the reason in $work/why, and ends the job on a bad checksum.
 attempt() {
@@ -89,7 +98,7 @@ attempt() {
     echo "the newest release, $version, cannot be downloaded" > "$work/why"
     release_file "$asset" "$fresh/$asset" || return 1
     release_file sha256sum.txt "$work/sha256sum.txt" || return 1
-    want="$(tr -d '\r' < "$work/sha256sum.txt" | awk -v name="$asset" '$2 == name { print $1 }')"
+    want="$(listed_sum "$work/sha256sum.txt")"
     [ -n "$want" ] || die "the sha256sum.txt of jq $version does not list $asset"
     got="$(sha_of "$fresh/$asset")"
     [ "$got" = "$want" ] ||
@@ -98,17 +107,73 @@ attempt() {
     echo "$want" > "$fresh/sha256"
 }
 
-# Is there a kept copy, and is it what was verified when it was kept?
-kept_is_good() {
-    [ -d "$kept" ] || return 1
-    if grep -qxE '[0-9]+(\.[0-9]+)+[0-9A-Za-z.+-]*' "$kept/version" 2>/dev/null &&
-        grep -qxE '[0-9a-f]{64}' "$kept/sha256" 2>/dev/null &&
-        [ -f "$kept/$asset" ] &&
-        [ "$(sha_of "$kept/$asset")" = "$(cat "$kept/sha256")" ]; then
-        return 0
+# Ask for a file that says what a release published. Returns 0 with the file,
+# 1 when the host answered but refused, and 2 when it is down.
+ask() {
+    local out="$1" status
+    shift
+    status="$("$@" -o "$out" -w '%{http_code}')" && return 0
+    [[ "$status" != 4?? ]] || return 1
+    return 2
+}
+
+# What does release $1 say the SHA-256 of $asset is? Sets `published`, empty
+# when it does not say, and `unanswered` when every host that could is down.
+# The API is asked first: it is not the host whose outage led here.
+published="" unanswered=""
+ask_release() {
+    local api_rc=0 sums_rc=0
+    ask "$work/release.json" api "tags/jq-$1" || api_rc=$?
+    if [ "$api_rc" = 0 ]; then
+        # There may be no jq to read it with. In an asset `name` comes before
+        # `digest`, and a quote inside a JSON string is escaped, so release
+        # notes cannot pass for either.
+        published="$(grep -oE '"(name|digest)"[[:space:]]*:[[:space:]]*"[^"]*"' "$work/release.json" |
+            awk -F '"' -v name="$asset" '
+                $2 == "name" { current = $4 }
+                $2 == "digest" && current == name { sub(/^sha256:/, "", $4); print $4 }' || true)"
+        [ -z "$published" ] || return 0
     fi
-    echo "::warning::the kept copy of jq is refused: it does not match the SHA-256 kept with it" >&2
-    return 1
+    ask "$work/kept-sums.txt" fetch "$repo/releases/download/jq-$1/sha256sum.txt" || sums_rc=$?
+    if [ "$sums_rc" = 0 ]; then
+        published="$(listed_sum "$work/kept-sums.txt")"
+    elif [ "$api_rc" = 2 ] && [ "$sums_rc" = 2 ]; then
+        unanswered=true
+    fi
+}
+
+refuse() { echo "::warning::the kept copy of jq is refused: $*" >&2; return 1; }
+
+# Is there a kept copy, is it undamaged, and does its release vouch for it?
+# The SHA-256 kept with it shows damage only: whoever can replace the one can
+# replace the other (#669).
+kept_is_good() {
+    local got version
+    [ -d "$kept" ] || return 1
+    if ! grep -qxE '[0-9]+(\.[0-9]+)+[0-9A-Za-z.+-]*' "$kept/version" 2>/dev/null ||
+        [ "$(wc -l < "$kept/version")" -ne 1 ] ||
+        ! grep -qxE '[0-9a-f]{64}' "$kept/sha256" 2>/dev/null ||
+        [ ! -f "$kept/$asset" ]; then
+        refuse "it is not a whole copy"
+        return 1
+    fi
+    got="$(sha_of "$kept/$asset")"
+    if [ "$got" != "$(cat "$kept/sha256")" ]; then
+        refuse "it does not match the SHA-256 kept with it"
+        return 1
+    fi
+    version="$(cat "$kept/version")"
+    ask_release "$version"
+    if [ -n "$unanswered" ]; then
+        echo "::warning::nothing outside the cache vouches for the kept copy of jq $version:" \
+            "no host that publishes its SHA-256 answers" >&2
+    elif [ -z "$published" ]; then
+        refuse "jq $version could not be shown to publish a SHA-256 for $asset"
+        return 1
+    elif [ "$got" != "$published" ]; then
+        refuse "its SHA-256 is $got, and jq $version published $published"
+        return 1
+    fi
 }
 
 if [ "$mode" = fetch ]; then
