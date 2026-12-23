@@ -1105,6 +1105,69 @@ mod tests {
         assert_eq!(asked_b, 1 + GONE_RETRIES, "{:?}", host.asked.borrow());
     }
 
+    /// The count and the milliseconds `error` gives for the volume `name`.
+    fn asked(error: &io::Error, name: &str) -> (usize, u128) {
+        let text = error.to_string();
+        let read = || {
+            let (_, rest) = text.split_once(&format!("GetVolumeInformationW {name}: "))?;
+            let (_, rest) = rest.split_once("asked ")?;
+            let (times, rest) = rest.split_once(" times over ")?;
+            let (span, _) = rest.split_once(" ms")?;
+            Some((times.parse().ok()?, span.parse().ok()?))
+        };
+        read().unwrap_or_else(|| {
+            panic!("the error does not say how often and for how long {name} was asked: {text}")
+        })
+    }
+
+    /// Run 51209343856: an unrelated volume answered 433 and stayed listed for longer than
+    /// the tries, and the error did not say how long that was (#666). The check still fails.
+    #[test]
+    fn a_volume_that_stays_listed_fails_the_check_and_says_how_often_and_how_long_it_was_asked() {
+        let wait = std::time::Duration::from_millis(20);
+        let tries = std::cell::Cell::new(0);
+        let start = std::time::Instant::now();
+        let error = snapshot(
+            || Ok(vec!["a".to_owned(), "b".to_owned()]),
+            |name| {
+                if name == "a" {
+                    return Ok(volume(&name, &[1], &[r"G:\"], false));
+                }
+                tries.set(tries.get() + 1);
+                Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+            },
+            || std::thread::sleep(wait),
+        )
+        .expect_err("a volume that is listed and cannot be asked fails the check");
+        let whole = start.elapsed().as_millis();
+
+        assert!(is_volume_gone(&error), "the code is kept: {error}");
+        assert_eq!(tries.get(), 1 + GONE_RETRIES);
+        let (times, span) = asked(&error, "b");
+        assert_eq!(times, tries.get(), "{error}");
+        let waited = wait.as_millis() * GONE_RETRIES as u128;
+        assert!(
+            (waited..=whole).contains(&span),
+            "{span} ms is not between the {waited} ms waited and the {whole} ms taken: {error}"
+        );
+    }
+
+    /// A volume first listed after the others is asked fewer times before the rounds are
+    /// spent. It fails the check too, with its own error and its own count.
+    #[test]
+    fn a_volume_that_is_listed_late_and_stays_gone_fails_the_check_with_its_own_count() {
+        let host = Host::new(
+            vec![vec!["c"], vec!["c", "d"]],
+            &[("c", vec![Some(433), None]), ("d", vec![Some(433)])],
+        );
+        let error = host
+            .run()
+            .expect_err("a volume that is listed and cannot be asked fails the check");
+        let asked_d = host.asked.borrow().iter().filter(|n| *n == "d").count();
+        assert_eq!(asked_d, GONE_RETRIES, "{:?}", host.asked.borrow());
+        assert_eq!(asked(&error, "d").0, asked_d, "{error}");
+    }
+
     #[test]
     fn any_other_error_stands_at_once_and_the_volumes_are_not_listed_again() {
         // 5 access denied, and 2 and 3, which do not mean the volume is gone.
