@@ -1,0 +1,44 @@
+name: keep-jq
+
+# A COPY OF JQ ON THE DEFAULT BRANCH, FOR AN OUTAGE. install-jq falls back on
+# the last copy it verified when the release storage is down (#660). GitHub
+# serves a cache entry to every branch only when the default branch saved it,
+# and drops one nothing has used for seven days. A repository whose runs on
+# main do not install jq calls this on a schedule:
+#
+#   name: keep-jq
+#   on:
+#     schedule:
+#       - cron: '41 2 * * 1,4'
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#   jobs:
+#     keep:
+#       uses: antimatter-studios/rust-fs-core/.github/workflows/keep-jq.yml@latest
+#
+# Installing is the whole job: the action keeps what it verified, one copy per
+# platform. `runners` is a JSON list, for a caller that needs others.
+on:
+  workflow_call:
+    inputs:
+      runners:
+        description: The runners to keep a copy for, as a JSON list of labels.
+        type: string
+        required: false
+        default: '["windows-latest", "windows-11-arm"]'
+
+permissions:
+  contents: read
+
+jobs:
+  keep:
+    name: keep jq (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: antimatter-studios/rust-fs-core/.github/actions/install-jq@latest

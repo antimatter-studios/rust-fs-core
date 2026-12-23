@@ -190,6 +190,7 @@ tests/
   cargo-tool-outage/  builds a cargo tool from crates.io when the release
                       storage is down
   install-chore/      the composite action that installs `chore` in CI
+  install-jq/         the composite action that installs a verified `jq` in CI
 ```
 
 ## The CI gate, and the chore installer
@@ -313,6 +314,19 @@ Only a copy saved by a run on the default branch serves every branch, and
 GitHub drops one unused for seven days. A repository whose `main` runs are
 rarer calls `.github/workflows/keep-chore.yml` on a schedule; that file shows
 the caller.
+
+`.github/actions/install-jq` installs the newest jq release the same way, for
+the Windows CLI jobs whose runners need it downloaded:
+
+```yaml
+- uses: antimatter-studios/rust-fs-core/.github/actions/install-jq@<ref>
+```
+
+The download is checked against its release's `sha256sum.txt` and kept in
+`actions/cache`. When the release storage is down, the kept copy is checked
+again and installed with a warning. A repository whose runs on `main` do not
+install jq calls `.github/workflows/keep-jq.yml` on a schedule, because a copy
+saved on another branch is readable from that branch alone.
 
 ## Roadmap
 
