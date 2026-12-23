@@ -1220,6 +1220,56 @@ mod tests {
         assert_eq!(asked(&error, "d").0, asked_d, "{error}");
     }
 
+    /// Windows answers 1005 for a volume that has no file system yet, as one does between
+    /// being created and being formatted (run 51280171522, #681). An unrelated volume that
+    /// answers it once and then normally does not fail the check.
+    #[test]
+    fn a_volume_with_no_file_system_yet_is_asked_again_and_kept() {
+        let host = Host::new(
+            vec![vec!["a", "b"]],
+            &[("a", vec![None]), ("b", vec![Some(1005), None])],
+        );
+        let got = host
+            .run()
+            .expect("a volume that answers when asked again does not fail the check");
+        assert_eq!(got, ["a", "b"]);
+    }
+
+    /// A volume that never gets a file system is still listed, so it still fails the check
+    /// after the tries, and one that is no longer listed is left out.
+    #[test]
+    fn a_volume_that_stays_without_a_file_system_fails_the_check_while_it_is_listed() {
+        let host = Host::new(
+            vec![vec!["a", "b"]],
+            &[("a", vec![None]), ("b", vec![Some(1005)])],
+        );
+        let error = host
+            .run()
+            .expect_err("a volume that is listed and cannot be asked fails the check");
+        let text = error.to_string();
+        assert!(text.contains("GetVolumeInformationW b: "), "{text}");
+        assert!(text.contains("(os error 1005)"), "{text}");
+        let asked_b = host.asked.borrow().iter().filter(|n| *n == "b").count();
+        assert_eq!(asked_b, 1 + GONE_RETRIES, "{text}");
+        assert_eq!(asked(&error, "b").0, asked_b, "{text}");
+
+        let host = Host::new(
+            vec![vec!["a", "b"], vec!["a"]],
+            &[("a", vec![None]), ("b", vec![Some(1005)])],
+        );
+        assert_eq!(host.run().unwrap(), ["a"]);
+    }
+
+    /// Every code that is asked again, and no other: each one added here widens what the
+    /// check waits for.
+    #[test]
+    fn only_the_known_codes_are_asked_again() {
+        let retried: Vec<i32> = (0..=15_999)
+            .filter(|code| is_volume_gone(&io::Error::from_raw_os_error(*code)))
+            .collect();
+        assert_eq!(retried, [21, 55, 87, 433, 1005, 1167]);
+    }
+
     #[test]
     fn any_other_error_stands_at_once_and_the_volumes_are_not_listed_again() {
         // 5 access denied, and 2 and 3, which do not mean the volume is gone.
