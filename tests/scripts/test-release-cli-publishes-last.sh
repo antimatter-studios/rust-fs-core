@@ -374,10 +374,223 @@ fi
 condition="$(jq -r .condition "$SANDBOX/facts.json")"
 if [ "$(jq -c .missing "$SANDBOX/facts.json")" = "[]" ] && [[ "$condition" == *"!cancelled()"* ]] &&
     [[ "$condition" == *"!failure()"* ]] && [[ "$condition" != *"always()"* ]] && [[ "$condition" != *"||"* ]]; then
-    ok "a package leg that fails or gets no runner stops the attach, so nothing is published"
+    ok "the attach job needs every package leg, and its condition overrides no result"
 else
     fail "the attach job can run without every package leg: if $condition, does not need $(jq -c .missing "$SANDBOX/facts.json")"
 fi
+
+# --- Which jobs start. --------------------------------------------------------
+# The conditions are evaluated, not searched for words: every job of the
+# workflow is walked in order, with one job's result forced, and what matters
+# is whether attach-gate and attach start (#676). The rules are GitHub's:
+#
+# - `cancelled()` is about the run. One job that ends as cancelled, for want of
+#   a runner, leaves it false, and `failure()` false too.
+# - `failure()` and `success()` look at every job before this one, not only at
+#   the ones it names.
+# - A condition with no status function means `success() && (condition)`.
+# - A job whose condition is false is skipped, and has no outputs.
+#
+# An expression this does not know is refused, never guessed.
+python3 - "$WORKFLOW" > "$SANDBOX/starts.jsonl" <<'PY' || { echo "FAIL  the jobs' conditions could not be evaluated" >&2; exit 1; }
+import json, re, sys
+import yaml
+
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+STATUS = ("always", "cancelled", "failure", "success")
+TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|[!(),])|'((?:[^']|'')*)'|([A-Za-z_][\w-]*(?:\.(?:[\w-]+|\*))*))")
+
+def needs(name):
+    n = jobs[name].get("needs") or []
+    return [n] if isinstance(n, str) else n
+
+def before(name):
+    seen = set()
+    todo = list(needs(name))
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo += needs(n)
+    return seen
+
+def fold(v):
+    return v.lower() if isinstance(v, str) else v
+
+class Condition:
+    def __init__(self, job, results, run_cancelled, windows):
+        text = str(jobs[job].get("if", "success()")).strip()
+        whole = re.fullmatch(r"\$\{\{(.*)\}\}", text, re.S)
+        self.text = (whole.group(1) if whole else text).strip()
+        self.job, self.results = job, results
+        self.run_cancelled, self.windows = run_cancelled, windows
+        self.tokens, at = [], 0
+        while at < len(self.text):
+            m = TOKEN.match(self.text, at)
+            if not m:
+                self.refuse(self.text[at:])
+            kind = "op" if m.group(1) else "text" if m.group(2) is not None else "name"
+            self.tokens.append((kind, m.group(m.lastindex)))
+            at = m.end()
+        self.at = 0
+
+    def refuse(self, what):
+        sys.exit(f"job {self.job}: cannot evaluate {what!r} in {self.text!r}")
+
+    def peek(self, op):
+        return self.at < len(self.tokens) and self.tokens[self.at] == ("op", op)
+
+    def take(self, op):
+        if self.peek(op):
+            self.at += 1
+            return True
+        return False
+
+    def value(self):
+        v = self.either()
+        if self.at != len(self.tokens):
+            self.refuse(self.tokens[self.at][1])
+        if not any(k == "name" and t in STATUS for k, t in self.tokens):
+            v = self.call("success", []) and v
+        return bool(v)
+
+    def either(self):
+        v = self.both()
+        while self.take("||"):
+            w = self.both()
+            v = v or w
+        return v
+
+    def both(self):
+        v = self.compare()
+        while self.take("&&"):
+            w = self.compare()
+            v = v and w
+        return v
+
+    def compare(self):
+        v = self.unary()
+        if self.take("=="):
+            return fold(v) == fold(self.unary())
+        if self.take("!="):
+            return fold(v) != fold(self.unary())
+        return v
+
+    def unary(self):
+        if self.take("!"):
+            return not self.unary()
+        if self.take("("):
+            v = self.either()
+            if not self.take(")"):
+                self.refuse("an open parenthesis")
+            return v
+        if self.at == len(self.tokens) or self.tokens[self.at][0] == "op":
+            self.refuse("a missing value")
+        kind, t = self.tokens[self.at]
+        self.at += 1
+        if kind == "text":
+            return t.replace("''", "'")
+        if self.take("("):
+            args = []
+            while not self.take(")"):
+                args.append(self.either())
+                if not self.take(",") and not self.peek(")"):
+                    self.refuse("an argument list")
+            return self.call(t, args)
+        return self.lookup(t)
+
+    def call(self, f, args):
+        past = [self.results[n] for n in before(self.job)]
+        if f in STATUS and not args:
+            return {"always": True, "cancelled": self.run_cancelled,
+                    "failure": "failure" in past,
+                    "success": not self.run_cancelled and all(r == "success" for r in past)}[f]
+        if f == "contains" and len(args) == 2 and isinstance(args[0], list):
+            return fold(args[1]) in [fold(v) for v in args[0]]
+        self.refuse(f"{f}()")
+
+    def lookup(self, name):
+        if name in ("true", "false"):
+            return name == "true"
+        if name == "inputs.windows":
+            return self.windows
+        if name == "needs.*.result":
+            return [self.results[n] for n in needs(self.job)]
+        m = re.fullmatch(r"needs\.([\w-]+)\.result", name)
+        if m and m.group(1) in needs(self.job):
+            return self.results[m.group(1)]
+        self.refuse(name)
+
+def walk(windows, forced, run_cancelled=False):
+    """Every job's result, and which started, when the jobs in `forced` end so."""
+    results, started = {}, set()
+    while len(results) < len(jobs):
+        ready = [j for j in jobs if j not in results and all(n in results for n in needs(j))]
+        if not ready:
+            sys.exit("the jobs need each other in a circle")
+        for j in ready:
+            if Condition(j, results, run_cancelled, windows).value():
+                started.add(j)
+                results[j] = forced.get(j, "success")
+            else:
+                results[j] = "skipped"
+    return results, started
+
+legs = [j for j in jobs if re.fullmatch(r"package-.*(?<!-gate)", j)]
+if len(legs) != 5 or "attach-gate" not in jobs:
+    sys.exit(f"expected five package legs and attach-gate, found {legs}")
+
+def report(case, want, runs):
+    """`runs` is [(what was forced, windows, forced, run_cancelled)]."""
+    wrong = []
+    for what, windows, forced, run_cancelled in runs:
+        results, started = walk(windows, forced, run_cancelled)
+        idle = [j for j in forced if j not in started]
+        if idle:
+            sys.exit(f"{case}: {idle} never started, so nothing was tried")
+        for j in ("attach-gate", "attach"):
+            if (j in started) != want:
+                empty = j == "attach" and results["attach-gate"] != "success"
+                wrong.append(f"{what}: {j} " + ("starts" if j in started else "does not start")
+                             + (" with an empty runs-on" if empty and j in started else ""))
+    print(json.dumps({"case": case, "tried": len(runs), "wrong": wrong}))
+
+def each(names, result):
+    found = []
+    for windows in (True, False):
+        for j in names:
+            if windows or "windows" not in j:
+                found.append((f"{j} {result}, windows {'on' if windows else 'off'}",
+                              windows, {j: result}, False))
+    return found
+
+gates = [f"{j}-gate" for j in legs]
+report("every leg passed, windows on: both start", True, [("all passed", True, {}, False)])
+report("the Windows legs are skipped because windows is off: both start", True,
+       [("windows off", False, {}, False)])
+for result in ("failure", "cancelled"):
+    report(f"a package leg that ends as {result} stops both", False, each(legs, result))
+    report(f"a leg whose gate ends as {result} never ran, and stops both", False,
+           each(gates, result))
+report("a cancelled run starts neither", False, [("run cancelled", True, {}, True)])
+wrong = []
+for result in ("failure", "cancelled"):
+    if "attach" in walk(True, {"attach-gate": result})[1]:
+        wrong.append(f"attach-gate {result}: attach starts with an empty runs-on")
+print(json.dumps({"case": "an attach-gate that picks no runner stops the attach", "tried": 2,
+                  "wrong": wrong}))
+PY
+cases=0
+while IFS= read -r line; do
+    cases=$((cases + 1))
+    what="$(jq -r '"\(.case) (\(.tried) tried)"' <<<"$line")"
+    if [ "$(jq '.wrong | length' <<<"$line")" -eq 0 ]; then
+        ok "$what"
+    else
+        fail "$what"$'\n'"$(jq -r '.wrong[] | "        " + .' <<<"$line")"
+    fi
+done < "$SANDBOX/starts.jsonl"
+[ "$cases" -eq 8 ] || fail "8 sets of results were to be tried, $cases were"
 
 [ "$fails" -eq 0 ] || { echo "release-cli-publishes-last: $fails case(s) failed" >&2; exit 1; }
 echo "release-cli-publishes-last: every case passed"
