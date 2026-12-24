@@ -1,0 +1,21 @@
+name: Wait for the artifact service
+description: >-
+  Wait, for a bounded time, until the artifact service accepts a connection.
+  It never fails a job: the upload after it is the verdict.
+
+# Used by .github/actions/upload-artifact, which says why (#680).
+#
+# A JavaScript action, because the runner gives ACTIONS_RESULTS_URL, the
+# service's address, to JavaScript and container actions and not to a `run:`
+# step (actions/runner v2.339.1, NodeScriptActionHandler.cs and
+# ScriptHandler.cs). This way it also asks the address the upload will use,
+# whatever a self-hosted runner has put there.
+
+inputs:
+  wait-seconds:
+    description: The longest to wait, in seconds.
+    default: "120"
+
+runs:
+  using: node24
+  main: wait.js

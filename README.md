@@ -191,6 +191,9 @@ tests/
                       storage is down
   install-chore/      the composite action that installs `chore` in CI
   install-jq/         the composite action that installs a verified `jq` in CI
+  upload-artifact/    waits for the artifact service, then uploads once
+  wait-for-artifact-service/
+                      the wait on its own, as a JavaScript action
 ```
 
 ## The CI gate, and the chore installer
@@ -223,6 +226,20 @@ skipped:
   if: steps.outage.outputs.installed != 'true'
   with:
     tool: cargo-semver-checks@0.50.0
+```
+
+`.github/actions/upload-artifact` covers an outage of GitHub's artifact
+service, where `actions/upload-artifact` gives up at once if its connection is
+refused. It waits up to `wait-seconds` (120) for the service to answer, prints
+each refused attempt with its time, and uploads once. The upload is the only
+verdict, and a missing file is an error unless the caller says otherwise:
+
+```yaml
+- uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
+  if: always()
+  with:
+    name: tier-logs
+    path: tmp/logs
 ```
 
 The one required check is `ci-ok`, and it stands for every job — see
