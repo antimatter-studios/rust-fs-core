@@ -86,16 +86,17 @@ pub(super) fn query_error(query: String, err: io::Error) -> io::Error {
     )
 }
 
-/// Whether `err` is what a volume answers when it has gone: `ERROR_NO_SUCH_DEVICE` (433),
-/// `ERROR_DEVICE_NOT_CONNECTED` (1167), `ERROR_DEV_NOT_EXIST` (55),
-/// `ERROR_NOT_READY` (21) and `ERROR_INVALID_PARAMETER` (87), which a volume whose
-/// virtual disk is being attached or detached answers too. A drive with no disk in it is
-/// "not ready" too, so the code alone decides nothing: [`snapshot`] leaves a volume out
-/// only if a fresh listing no longer names it, and one still named and still failing is
-/// an error. Not "file not found" or "path not found" (2, 3): the check stays closed
-/// on them.
+/// Whether `err` is what a volume answers when it has gone or is not ready to be asked:
+/// `ERROR_NO_SUCH_DEVICE` (433), `ERROR_DEVICE_NOT_CONNECTED` (1167),
+/// `ERROR_DEV_NOT_EXIST` (55), `ERROR_NOT_READY` (21), `ERROR_INVALID_PARAMETER` (87),
+/// which a volume whose virtual disk is being attached or detached answers too, and
+/// `ERROR_UNRECOGNIZED_VOLUME` (1005), which a new volume answers until it is formatted.
+/// A drive with no disk in it is "not ready" too, and a volume can stay without a file
+/// system, so the code alone decides nothing: [`snapshot`] leaves a volume out only if a
+/// fresh listing no longer names it, and one still named and still failing is an error.
+/// Not "file not found" or "path not found" (2, 3): the check stays closed on them.
 pub(super) fn is_volume_gone(err: &io::Error) -> bool {
-    matches!(system_code(err), Some(433 | 1167 | 55 | 21 | 87))
+    matches!(system_code(err), Some(433 | 1167 | 55 | 21 | 87 | 1005))
 }
 
 /// The system's code in `err`, raw or kept by [`query_error`].
@@ -1218,6 +1219,56 @@ mod tests {
         let asked_d = host.asked.borrow().iter().filter(|n| *n == "d").count();
         assert_eq!(asked_d, GONE_RETRIES, "{:?}", host.asked.borrow());
         assert_eq!(asked(&error, "d").0, asked_d, "{error}");
+    }
+
+    /// Windows answers 1005 for a volume that has no file system yet, as one does between
+    /// being created and being formatted (run 51280171522, #681). An unrelated volume that
+    /// answers it once and then normally does not fail the check.
+    #[test]
+    fn a_volume_with_no_file_system_yet_is_asked_again_and_kept() {
+        let host = Host::new(
+            vec![vec!["a", "b"]],
+            &[("a", vec![None]), ("b", vec![Some(1005), None])],
+        );
+        let got = host
+            .run()
+            .expect("a volume that answers when asked again does not fail the check");
+        assert_eq!(got, ["a", "b"]);
+    }
+
+    /// A volume that never gets a file system is still listed, so it still fails the check
+    /// after the tries, and one that is no longer listed is left out.
+    #[test]
+    fn a_volume_that_stays_without_a_file_system_fails_the_check_while_it_is_listed() {
+        let host = Host::new(
+            vec![vec!["a", "b"]],
+            &[("a", vec![None]), ("b", vec![Some(1005)])],
+        );
+        let error = host
+            .run()
+            .expect_err("a volume that is listed and cannot be asked fails the check");
+        let text = error.to_string();
+        assert!(text.contains("GetVolumeInformationW b: "), "{text}");
+        assert!(text.contains("(os error 1005)"), "{text}");
+        let asked_b = host.asked.borrow().iter().filter(|n| *n == "b").count();
+        assert_eq!(asked_b, 1 + GONE_RETRIES, "{text}");
+        assert_eq!(asked(&error, "b").0, asked_b, "{text}");
+
+        let host = Host::new(
+            vec![vec!["a", "b"], vec!["a"]],
+            &[("a", vec![None]), ("b", vec![Some(1005)])],
+        );
+        assert_eq!(host.run().unwrap(), ["a"]);
+    }
+
+    /// Every code that is asked again, and no other: each one added here widens what the
+    /// check waits for.
+    #[test]
+    fn only_the_known_codes_are_asked_again() {
+        let retried: Vec<i32> = (0..=15_999)
+            .filter(|code| is_volume_gone(&io::Error::from_raw_os_error(*code)))
+            .collect();
+        assert_eq!(retried, [21, 55, 87, 433, 1005, 1167]);
     }
 
     #[test]
