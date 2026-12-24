@@ -18,6 +18,7 @@
 #   - nor is one its release does not vouch for, whatever is kept with it;
 #   - when nothing outside the cache answers, the warning says so (#669);
 #   - an outage with no usable copy waits, and then fails;
+#   - a cache service that is down as well does not cut that wait short (#668);
 #   - keep-jq.yml lets a consumer keep a copy on its default branch.
 #
 #   bash tests/scripts/test-install-jq.sh
@@ -349,6 +350,13 @@ want(j.slept >= 300 and j.saved == [], "nothing kept: it waits at least five min
 want(all(c.endswith("|retries=5") for c in j.calls), "nothing kept: every fetch keeps its retries")
 j = Job(kept(OLDER), runner=("Windows", "ARM64")).run("storage")
 want(not j.ok and j.says == "", "another platform's copy is not used")
+# The older copy is there to be missed: a restore that worked would install it
+# without a wait. The storage is still down at the first try after a wait (#668).
+j = Job(kept(OLDER))
+j.cache_down = True
+j.run("storage", ends_after=4)
+want(j.ok and j.says == f"jq-{NEWEST}" and j.slept > 0,
+     "storage and cache service both down: it waits, and installs the newest once the storage recovers")
 j = Job().run("github", "api", "storage", ends_after=3)
 want(j.ok and j.says == f"jq-{NEWEST}" and j.slept > 0 and len(j.saved) == 1,
      "nothing kept: an outage that ends installs the newest and keeps it")
