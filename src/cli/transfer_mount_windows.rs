@@ -6,6 +6,7 @@
 //! identity, not path spelling, as the Unix probes do.
 use std::collections::BTreeSet;
 use std::io;
+use std::time::Instant;
 
 #[derive(Default, Debug, PartialEq)]
 pub(super) struct MountState {
@@ -94,12 +95,38 @@ pub(super) fn query_error(query: String, err: io::Error) -> io::Error {
 /// an error. Not "file not found" or "path not found" (2, 3): the check stays closed
 /// on them.
 pub(super) fn is_volume_gone(err: &io::Error) -> bool {
-    let code = err.raw_os_error().or_else(|| {
+    matches!(system_code(err), Some(433 | 1167 | 55 | 21 | 87))
+}
+
+/// The system's code in `err`, raw or kept by [`query_error`].
+fn system_code(err: &io::Error) -> Option<i32> {
+    err.raw_os_error().or_else(|| {
         err.get_ref()
             .and_then(|inner| inner.downcast_ref::<Query>())
             .and_then(|query| query.code)
-    });
-    matches!(code, Some(433 | 1167 | 55 | 21 | 87))
+    })
+}
+
+/// How often and for how long a volume that says it is gone was asked, so that its error
+/// shows whether the wait was long enough (#666).
+struct Asked {
+    first: Instant,
+    last: Instant,
+    times: usize,
+}
+
+impl Asked {
+    /// `err`, the volume's last answer, with its code kept and these figures added.
+    fn report(&self, err: &io::Error) -> io::Error {
+        let text = format!(
+            "{err} (asked {} times over {} ms, and still listed {} ms after it was first asked)",
+            self.times,
+            self.last.duration_since(self.first).as_millis(),
+            self.first.elapsed().as_millis(),
+        );
+        let code = system_code(err);
+        io::Error::new(err.kind(), Query { code, text })
+    }
 }
 
 /// How many times a volume that says it is gone is looked for again.
@@ -112,7 +139,8 @@ pub(super) const GONE_RETRIES: usize = 3;
 /// volume is gone, wait for the volume list to catch up and list again. A volume missing
 /// from two consecutive listings is left out. A volume that reappears is asked again.
 /// A volume still listed is asked again up to [`GONE_RETRIES`] times before returning
-/// its error. Errors outside the gone-volume cases are returned immediately.
+/// its error, which says how often and for how long it was asked. Errors outside the
+/// gone-volume cases are returned immediately.
 pub(super) fn snapshot(
     mut list: impl FnMut() -> io::Result<Vec<String>>,
     mut ask: impl FnMut(String) -> io::Result<Volume>,
@@ -124,20 +152,34 @@ pub(super) fn snapshot(
     let mut pending = list()?;
     seen.extend(pending.iter().cloned());
     let mut tries: BTreeMap<String, usize> = BTreeMap::new();
+    let mut asked: BTreeMap<String, Asked> = BTreeMap::new();
+    // The last answer of each volume still to be asked again.
+    let mut answers: BTreeMap<String, io::Error> = BTreeMap::new();
     // One round for each time the volumes are listed again, so a host that keeps
     // losing volumes cannot keep this going.
     for _ in 0..=GONE_RETRIES {
         let mut gone = Vec::new();
         for name in std::mem::take(&mut pending) {
+            let start = Instant::now();
             match ask(name.clone()) {
                 Ok(volume) => volumes.push(volume),
-                Err(err) if is_volume_gone(&err) => gone.push((name, err)),
+                Err(err) if is_volume_gone(&err) => {
+                    let count = asked.entry(name.clone()).or_insert(Asked {
+                        first: start,
+                        last: start,
+                        times: 0,
+                    });
+                    count.times += 1;
+                    count.last = Instant::now();
+                    gone.push((name, err));
+                }
                 Err(err) => return Err(err),
             }
         }
         if gone.is_empty() {
             return Ok(volumes);
         }
+        answers.clear();
         wait_before_relisting();
         let mut listed = list()?;
         // Two listings in a row must lack a volume before it is left out: one can be
@@ -159,8 +201,9 @@ pub(super) fn snapshot(
             let tried = tries.entry(name.clone()).or_insert(0);
             *tried += 1;
             if *tried > GONE_RETRIES {
-                return Err(err);
+                return Err(asked[&name].report(&err));
             }
+            answers.insert(name.clone(), err);
             pending.push(name);
         }
         // A volume that appeared since the first listing is asked about too: it may be
@@ -174,12 +217,21 @@ pub(super) fn snapshot(
             return Ok(volumes);
         }
     }
-    // The rounds are spent and volumes that are listed still say they are gone.
-    Err(io::Error::other(format!(
-        "volumes {} are listed and say they are gone, after {} tries",
-        pending.join(", "),
-        GONE_RETRIES
-    )))
+    // The rounds are spent and these volumes are listed: they still say they are gone, or
+    // were listed too late to be asked. Each could hold the image, so each is named.
+    let mut code = None;
+    let texts: Vec<String> = pending
+        .iter()
+        .map(|name| match answers.get(name) {
+            Some(err) => {
+                code = code.or(system_code(err));
+                asked[name].report(err).to_string()
+            }
+            None => format!("volume {name} was first listed after the last try and never asked"),
+        })
+        .collect();
+    let text = texts.join("; ");
+    Err(io::Error::other(Query { code, text }))
 }
 
 /// Classifies a target path. `Ok(None)` is a file path, including
@@ -1103,6 +1155,69 @@ mod tests {
         );
         let asked_b = host.asked.borrow().iter().filter(|n| *n == "b").count();
         assert_eq!(asked_b, 1 + GONE_RETRIES, "{:?}", host.asked.borrow());
+    }
+
+    /// The count and the milliseconds `error` gives for the volume `name`.
+    fn asked(error: &io::Error, name: &str) -> (usize, u128) {
+        let text = error.to_string();
+        let read = || {
+            let (_, rest) = text.split_once(&format!("GetVolumeInformationW {name}: "))?;
+            let (_, rest) = rest.split_once("asked ")?;
+            let (times, rest) = rest.split_once(" times over ")?;
+            let (span, _) = rest.split_once(" ms")?;
+            Some((times.parse().ok()?, span.parse().ok()?))
+        };
+        read().unwrap_or_else(|| {
+            panic!("the error does not say how often and for how long {name} was asked: {text}")
+        })
+    }
+
+    /// Run 51209343856: an unrelated volume answered 433 and stayed listed for longer than
+    /// the tries, and the error did not say how long that was (#666). The check still fails.
+    #[test]
+    fn a_volume_that_stays_listed_fails_the_check_and_says_how_often_and_how_long_it_was_asked() {
+        let wait = std::time::Duration::from_millis(20);
+        let tries = std::cell::Cell::new(0);
+        let start = std::time::Instant::now();
+        let error = snapshot(
+            || Ok(vec!["a".to_owned(), "b".to_owned()]),
+            |name| {
+                if name == "a" {
+                    return Ok(volume(&name, &[1], &[r"G:\"], false));
+                }
+                tries.set(tries.get() + 1);
+                Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+            },
+            || std::thread::sleep(wait),
+        )
+        .expect_err("a volume that is listed and cannot be asked fails the check");
+        let whole = start.elapsed().as_millis();
+
+        assert!(is_volume_gone(&error), "the code is kept: {error}");
+        assert_eq!(tries.get(), 1 + GONE_RETRIES);
+        let (times, span) = asked(&error, "b");
+        assert_eq!(times, tries.get(), "{error}");
+        let waited = wait.as_millis() * GONE_RETRIES as u128;
+        assert!(
+            (waited..=whole).contains(&span),
+            "{span} ms is not between the {waited} ms waited and the {whole} ms taken: {error}"
+        );
+    }
+
+    /// A volume first listed after the others is asked fewer times before the rounds are
+    /// spent. It fails the check too, with its own error and its own count.
+    #[test]
+    fn a_volume_that_is_listed_late_and_stays_gone_fails_the_check_with_its_own_count() {
+        let host = Host::new(
+            vec![vec!["c"], vec!["c", "d"]],
+            &[("c", vec![Some(433), None]), ("d", vec![Some(433)])],
+        );
+        let error = host
+            .run()
+            .expect_err("a volume that is listed and cannot be asked fails the check");
+        let asked_d = host.asked.borrow().iter().filter(|n| *n == "d").count();
+        assert_eq!(asked_d, GONE_RETRIES, "{:?}", host.asked.borrow());
+        assert_eq!(asked(&error, "d").0, asked_d, "{error}");
     }
 
     #[test]
