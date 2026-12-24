@@ -12,6 +12,48 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.7.2] — 2026-12-23
+
+### Added
+
+- **The `install-jq` action installs the newest jq, verified.** It checks the
+  download against its release's own checksums, keeps the copy in
+  `actions/cache`, and installs that copy, checked again, when the release
+  storage is down, with a warning naming its version and the reason.
+- **`keep-jq.yml` keeps a copy of jq on the default branch.** A repository
+  whose runs on `main` do not install jq calls it on a schedule, so its pull
+  requests have a copy to fall back on.
+
+- **`cargo-tool-outage` builds a cargo tool from crates.io when GitHub's
+  release storage is down.** It goes before `taiki-e/install-action`, which
+  only retries the host that is down, and does nothing while that host answers.
+
+- **`keep-chore.yml` keeps a copy of chore on the default branch.** A
+  repository whose runs on `main` are rare calls it on a schedule, so its pull
+  requests have a copy to fall back on.
+
+### Changed
+
+- **The C ABI symbol check lives in rust-fs-core.** Drivers run `../rust-fs-core/scripts/check-c-abi-symbols.sh` in place, and `family-check.sh` refuses a committed copy (#651).
+
+### Fixed
+
+- **release-cli uploads the release notes after the tag-version fragment writes them.** A caller passing `version-from-tag: true` no longer stops on a missing `notes/release-notes.md` before the step that writes it, so `attach` runs and the linux-arm64 tarball is published with the other legs.
+
+- **`--expect` leaves an existing harness sibling at the named commit.** An existing sibling on `main` behind the named commit fast-forwards to that commit rather than to `origin/main`'s newer tip, and a detached sibling is moved to it, so the checkout is the commit verified against `refs/tags/latest`.
+
+- A Windows mount check treats a volume that answers `ERROR_INVALID_PARAMETER` (87) as gone only when a fresh listing no longer names it, so a virtual disk being attached or detached no longer fails an unrelated transfer.
+
+- **`driver-job.yml`'s semver job survives an outage of the release storage.**
+  It builds `cargo-semver-checks` from crates.io instead of failing.
+
+- On Windows, `import --recursive --preserve=links` imports the names of one hard-linked file as links to a single copy, instead of a separate copy for each name reported as completed.
+
+- **`install-chore` survives an outage of the release storage.** A verified
+  tarball is kept in `actions/cache`, and when the newest release cannot be
+  named or downloaded the most recent kept copy is checked against its SHA-256
+  and installed, with a warning naming its version and the reason.
+
 ## [0.7.1] — 2026-12-16
 
 ### Fixed
@@ -1463,7 +1505,8 @@ rather than by recollection.
 - `OwnedRwSlice` and the `fs_core_device_slice_ro` / `_rw` C ABI, for
   addressing a partition inside a whole-disk device.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.5.2...v0.6.0
