@@ -15,6 +15,8 @@
 #   - an outage installs the kept copy at once, and says which and why;
 #   - a download that fails its checksum fails the job, kept copy or not;
 #   - a kept copy that fails the SHA-256 kept with it is never installed;
+#   - nor is one its release does not vouch for, whatever is kept with it;
+#   - when nothing outside the cache answers, the warning says so (#669);
 #   - an outage with no usable copy waits, and then fails;
 #   - keep-jq.yml lets a consumer keep a copy on its default branch.
 #
@@ -54,6 +56,12 @@ def binary(version, asset=WINDOWS):
     return f"#!/bin/sh\n# {asset}\necho jq-{version}\n".encode()
 
 
+# What the releases API publishes for each file of each release.
+DIGESTS = {v: {a: "sha256:" + hashlib.sha256(binary(v, a)).hexdigest() for a in ASSETS.values()}
+           for v in (NEWEST, OLDER)}
+DIGESTS["1.7.1"] = {a: None for a in ASSETS.values()}
+
+
 # $STUB/state.json names the hosts that are down. A release file is answered
 # by the storage host, after a redirect from github.com, as the real ones are.
 CURL = r'''
@@ -91,6 +99,16 @@ if url == f"{site}/latest":
     finish(504) if "github" in down else finish(200, effective=f"{site}/tag/jq-{state['newest']}")
 if url == "https://api.github.com/repos/jqlang/jq/releases/latest":
     finish(504) if "api" in down else finish(200, json.dumps({"tag_name": f"jq-{state['newest']}"}, indent=2).encode())
+m = re.fullmatch(r"https://api\.github\.com/repos/jqlang/jq/releases/tags/jq-([^/]+)", url)
+if m:
+    if "api" in down: finish(504)
+    if "api-quota" in down: finish(403)
+    if m[1] not in state["digests"]: finish(404)
+    # As the real one: `name` before `digest`, an uploader between them, and a
+    # null digest for a release older than the field.
+    finish(200, json.dumps({"tag_name": f"jq-{m[1]}", "name": f"jq {m[1]}", "assets": [
+        {"name": a, "uploader": {"login": "x"}, "digest": d}
+        for a, d in state["digests"][m[1]].items()], "body": '"digest": "sha256:0"'}, indent=2).encode())
 m = re.fullmatch(re.escape(site) + r"/download/jq-([^/]+)/([^/]+)", url)
 if m:
     if down & {"github", "storage", m[2]}: finish(504)
@@ -165,7 +183,7 @@ class Job:
         for name, data in self.files.items():
             (self.stub / "release" / name).write_bytes(data)
         (self.stub / "state.json").write_text(json.dumps(
-            {"down": down, "ends_after": ends_after, "newest": self.version}))
+            {"down": down, "ends_after": ends_after, "newest": self.version, "digests": DIGESTS}))
         self.saved, outputs, failed, self.out = [], {}, False, ""
         path_file, summary = self.root / "path", self.root / "summary"
         path_file.touch()
@@ -295,6 +313,35 @@ cache = kept(OLDER)
 swapped(cache[0]["files"])
 j = Job(cache).run("storage", ends_after=4)
 want(j.ok and j.says == f"jq-{NEWEST}", "a refused copy still lets a download that recovers be installed")
+
+# The kept SHA-256 is in the same cache entry as the copy, so whoever can
+# replace one can replace both (#669).
+def substituted(version=OLDER):
+    cache = kept(version)
+    f = cache[0]["files"]
+    swapped(f)
+    f["sha256"] = hashlib.sha256(f[WINDOWS]).hexdigest().encode() + b"\n"
+    return cache
+
+
+j = Job(substituted()).run("storage")
+want(not j.ok and j.says == "" and "refused" in j.out,
+     "kept copy and its kept SHA-256 both replaced: refused, and the job fails")
+j = Job(substituted(NEWEST)).run(WINDOWS, "api")
+want(not j.ok and j.says == "" and "refused" in j.out,
+     "both replaced, API down: refused by the release's own sha256sum.txt")
+j = Job(substituted()).run("storage", "api-quota")
+want(not j.ok and j.says == "" and "refused" in j.out,
+     "both replaced, API refuses to answer: that is no outage, and the copy is refused")
+j = Job(kept("1.7.1")).run("storage")
+want(not j.ok and j.says == "" and "refused" in j.out,
+     "a kept copy whose release publishes no digest is refused")
+j = Job(kept(OLDER)).run("storage")
+want(j.ok and j.says == f"jq-{OLDER}" and not j.warned("nothing outside the cache"),
+     "a kept copy its release vouches for is installed, without a warning that it is unverified")
+j = Job(kept(OLDER)).run("github", "api", "storage")
+want(j.ok and j.warned(OLDER, "nothing outside the cache"),
+     "all down: the warning says that nothing outside the cache vouches for the copy")
 
 j = Job().run("storage")
 want(not j.ok and j.says == "" and "::error::" in j.out, "nothing kept: an outage fails the job")
