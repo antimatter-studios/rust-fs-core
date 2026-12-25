@@ -28,14 +28,22 @@ python3 -c 'import yaml' 2>/dev/null || {
     exit 1
 }
 # The runner brings the node that JavaScript actions run under, and does not
-# put it on PATH.
-node="$(command -v node || true)"
+# put it on PATH. Its externals hold several builds, some for another libc
+# (an alpine one fails to execute on a glibc runner), so take one that runs.
+node=""
+found="$(command -v node || true)"
+if [ -n "$found" ] && [ -x "$found" ] && "$found" --version >/dev/null 2>&1; then
+    node="$found"
+fi
 if [ -z "$node" ] && [ -n "${RUNNER_WORKSPACE:-}" ]; then
     for n in "$RUNNER_WORKSPACE"/../../externals/node*/bin/node; do
-        [ -x "$n" ] && node="$n"
+        if [ -x "$n" ] && "$n" --version >/dev/null 2>&1; then
+            node="$n"
+            break
+        fi
     done
 fi
-[ -n "$node" ] || { echo "FAIL  node is required: none on PATH or in the runner's externals" >&2; exit 1; }
+[ -n "$node" ] || { echo "FAIL  node is required: none on PATH or in the runner's externals runs" >&2; exit 1; }
 echo "node $("$node" --version) at $node"
 [ -f "$REPO/.github/actions/upload-artifact/action.yml" ] || {
     echo "FAIL  there is no .github/actions/upload-artifact: an upload does not wait for the artifact service" >&2
