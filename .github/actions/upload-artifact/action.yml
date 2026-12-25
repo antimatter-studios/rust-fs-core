@@ -1,0 +1,80 @@
+name: Upload an artifact
+description: >-
+  Wait, for a bounded time, until the artifact service accepts a connection,
+  then upload once with actions/upload-artifact. A missing file is an error
+  unless the caller says otherwise.
+
+# WHY (#680). actions/upload-artifact retries HTTP 429 and 5xx, but gives up at
+# once when its connection is refused, so a moment's outage of the service
+# failed a job whose tests had passed. A consumer needs nothing but the step:
+#
+#   - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@latest
+#     if: always()
+#     with:
+#       name: tier-logs
+#       path: tmp/logs
+#
+# THE UPLOAD IS THE ONLY VERDICT. If the service never answers, the wait ends
+# at its bound and the upload runs and fails the job. Each attempt that got no
+# answer is printed with its time, so the length of an outage is on record.
+#
+# WHAT IT DOES NOT COVER: a refusal that begins after the wait has succeeded
+# still fails the job.
+#
+# The wait is named by its published name: in a composite action `./` is the
+# caller's workspace, not this repository.
+
+inputs:
+  name:
+    description: The artifact's name.
+    default: artifact
+  path:
+    description: A file, directory or wildcard pattern that says what to upload.
+    required: true
+  if-no-files-found:
+    description: "What to do when nothing matches the path: error, warn or ignore."
+    default: error
+  retention-days:
+    description: Days until the artifact expires. Empty or 0 is the repository's default.
+    default: ""
+  compression-level:
+    description: The zlib level, from 0 (none) to 9 (smallest).
+    default: "6"
+  overwrite:
+    description: Whether an artifact of the same name is replaced. If not, the upload fails.
+    default: "false"
+  include-hidden-files:
+    description: Whether hidden files are uploaded.
+    default: "false"
+  wait-seconds:
+    description: The longest to wait for the artifact service, in seconds.
+    default: "120"
+
+outputs:
+  artifact-id:
+    description: The artifact's id. Empty if the upload failed.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  artifact-url:
+    description: The artifact's download URL. Empty if the upload failed.
+    value: ${{ steps.upload.outputs.artifact-url }}
+  artifact-digest:
+    description: The artifact's SHA-256 digest. Empty if the upload failed.
+    value: ${{ steps.upload.outputs.artifact-digest }}
+
+runs:
+  using: composite
+  steps:
+    - uses: antimatter-studios/rust-fs-core/.github/actions/wait-for-artifact-service@latest
+      with:
+        wait-seconds: ${{ inputs.wait-seconds }}
+    - id: upload
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: ${{ inputs.compression-level }}
+        overwrite: ${{ inputs.overwrite }}
+        include-hidden-files: ${{ inputs.include-hidden-files }}
