@@ -800,9 +800,14 @@ jobs:
         run: ../rust-fs-core/scripts/job-memory.sh report 4096
 
   attach-gate:
-    needs: [package-darwin-arm64, package-linux-x86_64, package-linux-arm64, package-windows-x86_64, package-windows-arm64]
+    needs:
+      [package-darwin-arm64, package-linux-x86_64, package-linux-arm64, package-windows-x86_64, package-windows-arm64,
+       package-darwin-arm64-gate, package-linux-x86_64-gate, package-linux-arm64-gate, package-windows-x86_64-gate, package-windows-arm64-gate]
     # The Windows jobs are skipped for a caller that leaves `windows` off.
-    if: ${{ !cancelled() && !failure() }}
+    # `cancelled()` is true for a cancelled run, not for one cancelled job, so
+    # a leg that got no runner is looked for by its result (#676). The legs'
+    # gates are needed too: a leg whose gate was cancelled reads as skipped.
+    if: ${{ !cancelled() && !failure() && !contains(needs.*.result, 'cancelled') }}
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -816,10 +821,14 @@ jobs:
   # hands them to `gh`.
   attach:
     name: attest and attach the tools
-    needs: [package-darwin-arm64, package-linux-x86_64, package-linux-arm64, package-windows-x86_64, package-windows-arm64, attach-gate]
+    needs:
+      [package-darwin-arm64, package-linux-x86_64, package-linux-arm64, package-windows-x86_64, package-windows-arm64,
+       package-darwin-arm64-gate, package-linux-x86_64-gate, package-linux-arm64-gate, package-windows-x86_64-gate, package-windows-arm64-gate,
+       attach-gate]
     # The Windows jobs are skipped for a caller that leaves `windows` off; a
-    # skipped job must not stop the attach, a failed or cancelled one must.
-    if: ${{ !cancelled() && !failure() }}
+    # skipped job must not stop the attach, a failed or cancelled one must, as
+    # in attach-gate.
+    if: ${{ !cancelled() && !failure() && !contains(needs.*.result, 'cancelled') }}
     runs-on: ${{ needs.attach-gate.outputs.runner }}
     permissions:
       contents: write
