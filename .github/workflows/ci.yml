@@ -462,12 +462,23 @@ jobs:
         run: |
           # --quiet prints a dot per test, so the log no longer gains a line per test (#518).
           # Budget (#520): passing jobs printed at most 353 lines / 13,971 bytes, warm cache (run 46199581974).
+          # Serializable host state: the Windows vdisk oracle tests in
+          # transfer_exclusive attach and detach virtual disks host-wide, and
+          # tests/main.rs runs every integration module in one libtest process.
+          # A concurrent probe can meet a transitioning volume and fail closed
+          # (#666). One thread keeps host volume transitions out of every
+          # other test's probe without changing any test or its assertions.
           bash scripts/tier.sh "test (debug)" debug 700 35000 -- cargo test --locked --all-targets --features cli,layers,test-support -- --quiet
           bash scripts/core.sh test-floor debug 488
           bash scripts/transfer-floors.sh debug
         env:
           AM_FS_CORE_ALLOW_UNPRIVILEGED_SKIP: "1"
           EXPECT_OVERFLOW_CHECKS: "1"
+          # One test thread: the vdisk oracle tests attach and detach virtual
+          # disks host-wide, and tests/main.rs runs every integration module in
+          # one libtest process, so a concurrent probe can meet a transitioning
+          # volume and fail closed (#666).
+          RUST_TEST_THREADS: "1"
       # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
       # kept with the tier logs. The floors count tests; these lists name
       # them, so two runs can be compared test by test with
