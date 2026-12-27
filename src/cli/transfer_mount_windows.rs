@@ -979,6 +979,51 @@ mod tests {
         );
     }
 
+    /// Only a volume whose read-only flag can change the target's decision needs that
+    /// query. Run 51209343856: an unrelated volume's read-only query answered 433 while
+    /// it was still listed, and the transfer failed although that answer could not
+    /// affect the target image (#666).
+    #[test]
+    fn unrelated_volumes_do_not_need_their_read_only_flag_asked() {
+        let volumes = [
+            volume(A, &[1], &[r"G:\"], true),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        assert_eq!(
+            read_only_needed(&Target::<u64>::Volume(A), &[], &volumes),
+            BTreeSet::from([0]),
+            "a volume target needs only its own flag"
+        );
+        assert_eq!(
+            read_only_needed(&Target::<u64>::Drive(1), &[], &volumes),
+            BTreeSet::from([0]),
+            "a drive target needs only mounted volumes on that drive"
+        );
+        let attached = [Attached {
+            backing: 7u64,
+            drive: 2,
+        }];
+        assert_eq!(
+            read_only_needed(&Target::File(&7), &attached, &volumes),
+            BTreeSet::from([1]),
+            "a file target needs only volumes on its attached drives"
+        );
+        assert!(
+            read_only_needed(&Target::File(&8), &attached, &volumes).is_empty(),
+            "an image attached to no virtual disk needs no read-only answer"
+        );
+        let unplaced = [volume(B, &[], &[r"H:\"], false)];
+        assert!(
+            read_only_needed(&Target::<u64>::Drive(1), &[], &unplaced).is_empty(),
+            "without extents decide fails closed before reading the flag"
+        );
+        let idle = [volume(A, &[], &[], false)];
+        assert!(
+            read_only_needed(&Target::<u64>::Volume(A), &[], &idle).is_empty(),
+            "an unmounted volume needs no read-only answer"
+        );
+    }
+
     fn gone() -> io::Error {
         io::Error::from_raw_os_error(433)
     }
