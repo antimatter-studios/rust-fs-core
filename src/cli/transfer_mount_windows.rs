@@ -4,7 +4,7 @@
 //! decides the mount state from that snapshot without calling any Windows
 //! API, so every host compiles and tests it. Backing files compare by file
 //! identity, not path spelling, as the Unix probes do.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Instant;
 
@@ -377,6 +377,78 @@ pub(super) fn read_only_needed<I: PartialEq>(
         .collect()
 }
 
+/// Whether `name` is one of `wanted`, comparing Windows volume names without regard
+/// to case.
+pub(super) fn is_wanted(name: &str, wanted: &BTreeSet<String>) -> bool {
+    wanted
+        .iter()
+        .any(|wanted| wanted.eq_ignore_ascii_case(name))
+}
+
+/// Ask and fill the read-only flag only for the volumes at `needed`. The query uses
+/// [`snapshot`] with the same bounded retries, relisting, wait and diagnostics as the
+/// main snapshot. A volume at `needed` that answers gone and is no longer listed is
+/// removed from `volumes`; one that stays listed is an error. Volumes outside
+/// `needed` are never asked, so an unrelated volume that answers gone cannot fail the
+/// check.
+pub(super) fn fill_read_only_flags(
+    volumes: &mut Vec<Volume>,
+    needed: &BTreeSet<usize>,
+    list: impl FnMut() -> io::Result<Vec<String>>,
+    mut ask: impl FnMut(&str) -> io::Result<bool>,
+    wait_before_relisting: impl FnMut(),
+) -> io::Result<()> {
+    let wanted: BTreeSet<String> = needed
+        .iter()
+        .map(|&index| volumes[index].name.clone())
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let queried = snapshot(
+        list,
+        |name| {
+            if !is_wanted(&name, &wanted) {
+                return Ok(Volume {
+                    name,
+                    drives: Vec::new(),
+                    mount_points: Vec::new(),
+                    read_only: false,
+                });
+            }
+            let read_only = ask(&name)?;
+            Ok(Volume {
+                name,
+                drives: Vec::new(),
+                mount_points: Vec::new(),
+                read_only,
+            })
+        },
+        wait_before_relisting,
+    )?;
+    let mut flags: BTreeMap<String, bool> = queried
+        .into_iter()
+        .map(|volume| (volume.name.to_ascii_lowercase(), volume.read_only))
+        .collect();
+    let mut index = 0usize;
+    volumes.retain_mut(|volume| {
+        let keep = if needed.contains(&index) {
+            match flags.remove(&volume.name.to_ascii_lowercase()) {
+                Some(flag) => {
+                    volume.read_only = flag;
+                    true
+                }
+                None => false,
+            }
+        } else {
+            true
+        };
+        index += 1;
+        keep
+    });
+    Ok(())
+}
+
 /// The volume serial number and file index every name of the file at `path`
 /// shares, when it has more than one name.
 #[cfg(windows)]
@@ -407,9 +479,12 @@ mod probe {
     use std::path::Path;
     use std::ptr::null_mut;
 
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
-    use super::{decide, device, read_only_needed, Attached, Device, MountState, Target, Volume};
+    use super::{
+        decide, device, fill_read_only_flags, is_wanted, read_only_needed, Attached, Device,
+        MountState, Target, Volume,
+    };
 
     /// A file by volume serial number and file index.
     pub(super) type Identity = (u32, u64);
@@ -620,7 +695,7 @@ mod probe {
         super::snapshot(
             volume_names,
             |name| {
-                if wanted.is_some_and(|wanted| !wanted.contains(&name)) {
+                if wanted.is_some_and(|wanted| !is_wanted(&name, wanted)) {
                     return Ok(Volume {
                         name,
                         drives: Vec::new(),
@@ -638,61 +713,16 @@ mod probe {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 
-    /// Ask the read-only flag only for the volumes in `needed`. The query uses the same
-    /// bounded retries, relisting and wait as the main snapshot. A volume that answers
-    /// gone and is no longer listed is removed; one that stays listed is an error with
-    /// the query's diagnostics. Volumes outside `needed` keep their placeholder flag,
-    /// which `decide` never reads.
+    /// Ask the read-only flag only for the volumes in `needed`, through the shared
+    /// snapshot retries, relisting, wait and diagnostics.
     fn fill_read_only(volumes: &mut Vec<Volume>, needed: &BTreeSet<usize>) -> io::Result<()> {
-        let wanted: BTreeSet<String> = needed
-            .iter()
-            .map(|&index| volumes[index].name.clone())
-            .collect();
-        if wanted.is_empty() {
-            return Ok(());
-        }
-        let queried = super::snapshot(
+        fill_read_only_flags(
+            volumes,
+            needed,
             volume_names,
-            |name| {
-                if !wanted.contains(&name) {
-                    return Ok(Volume {
-                        name,
-                        drives: Vec::new(),
-                        mount_points: Vec::new(),
-                        read_only: false,
-                    });
-                }
-                let read_only = read_only(&name)?;
-                Ok(Volume {
-                    name,
-                    drives: Vec::new(),
-                    mount_points: Vec::new(),
-                    read_only,
-                })
-            },
+            |name| read_only(name),
             wait_before_relisting,
-        )?;
-        let mut flags: BTreeMap<String, bool> = queried
-            .into_iter()
-            .map(|volume| (volume.name, volume.read_only))
-            .collect();
-        let mut index = 0usize;
-        volumes.retain_mut(|volume| {
-            let keep = if needed.contains(&index) {
-                match flags.remove(&volume.name) {
-                    Some(flag) => {
-                        volume.read_only = flag;
-                        true
-                    }
-                    None => false,
-                }
-            } else {
-                true
-            };
-            index += 1;
-            keep
-        });
-        Ok(())
+        )
     }
 
     fn volume_names() -> io::Result<Vec<String>> {
@@ -1172,7 +1202,7 @@ mod tests {
         assert!(is_wanted(A, &wanted));
         assert!(!is_wanted(B, &wanted));
 
-        let mut volumes = [volume(A, &[1], &[r"G:\"], false)];
+        let mut volumes = vec![volume(A, &[1], &[r"G:\"], false)];
         let needed = read_only_needed(&Target::<u64>::Drive(1), &[], &volumes);
         fill_read_only_flags(
             &mut volumes,
@@ -1195,7 +1225,7 @@ mod tests {
     /// query and stayed listed, and failed a transfer it could not affect (#666).
     #[test]
     fn an_unrelated_listed_volume_that_answers_gone_on_read_only_does_not_fail_the_check() {
-        let mut volumes = [
+        let mut volumes = vec![
             volume(A, &[1], &[r"G:\"], false),
             volume(B, &[2], &[r"H:\"], false),
         ];
@@ -1225,7 +1255,7 @@ mod tests {
     /// decision, it stays listed and still fails closed with the diagnostics.
     #[test]
     fn a_relevant_listed_volume_that_stays_gone_on_read_only_fails_with_diagnostics() {
-        let mut volumes = [
+        let mut volumes = vec![
             volume(A, &[1], &[r"G:\"], false),
             volume(B, &[2], &[r"H:\"], false),
         ];
@@ -1266,7 +1296,7 @@ mod tests {
     /// left out, as in the main snapshot.
     #[test]
     fn a_relevant_volume_that_vanishes_is_left_out_of_the_read_only_snapshot() {
-        let mut volumes = [
+        let mut volumes = vec![
             volume(A, &[1], &[r"G:\"], false),
             volume(B, &[2], &[r"H:\"], false),
         ];
@@ -1310,7 +1340,7 @@ mod tests {
     /// at once rather than being retried or ignored.
     #[test]
     fn a_relevant_read_only_query_error_that_is_not_gone_fails_closed() {
-        let mut volumes = [
+        let mut volumes = vec![
             volume(A, &[1], &[r"G:\"], false),
             volume(B, &[2], &[r"H:\"], false),
         ];
