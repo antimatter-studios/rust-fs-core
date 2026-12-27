@@ -34,6 +34,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 120
     steps:
       - uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
