@@ -720,7 +720,7 @@ mod probe {
             volumes,
             needed,
             volume_names,
-            |name| read_only(name),
+            read_only,
             wait_before_relisting,
         )
     }
