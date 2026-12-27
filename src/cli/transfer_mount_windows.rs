@@ -1124,6 +1124,15 @@ mod tests {
             BTreeSet::from([0]),
             "a volume target needs only its own flag"
         );
+        let siblings = [
+            volume(A, &[1], &[r"G:\"], true),
+            volume(B, &[1], &[r"H:\"], false),
+        ];
+        assert_eq!(
+            read_only_needed(&Target::<u64>::Volume(A), &[], &siblings),
+            BTreeSet::from([0]),
+            "another volume on the same drive is not the target volume"
+        );
         assert_eq!(
             read_only_needed(&Target::<u64>::Drive(1), &[], &volumes),
             BTreeSet::from([0]),
@@ -1152,6 +1161,187 @@ mod tests {
             read_only_needed(&Target::<u64>::Volume(A), &[], &idle).is_empty(),
             "an unmounted volume needs no read-only answer"
         );
+    }
+
+    /// Windows volume names are compared without regard to case, for the wanted
+    /// volume set and for filling the read-only flags.
+    #[test]
+    fn volume_queries_match_names_without_regard_to_case() {
+        let wanted = BTreeSet::from([A.to_owned()]);
+        assert!(is_wanted(&A.to_ascii_lowercase(), &wanted));
+        assert!(is_wanted(A, &wanted));
+        assert!(!is_wanted(B, &wanted));
+
+        let mut volumes = [volume(A, &[1], &[r"G:\"], false)];
+        let needed = read_only_needed(&Target::<u64>::Drive(1), &[], &volumes);
+        fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || Ok(vec![A.to_ascii_lowercase()]),
+            |name| {
+                assert!(name.eq_ignore_ascii_case(A), "{name}");
+                Ok(true)
+            },
+            || {},
+        )
+        .unwrap();
+        assert!(
+            volumes[0].read_only,
+            "the flag was filled by a lower-case name"
+        );
+    }
+
+    /// Run 51209343856: an unrelated listed volume answered 433 to its read-only
+    /// query and stayed listed, and failed a transfer it could not affect (#666).
+    #[test]
+    fn an_unrelated_listed_volume_that_answers_gone_on_read_only_does_not_fail_the_check() {
+        let mut volumes = [
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(1), &[], &volumes);
+        let asked = std::cell::RefCell::new(Vec::new());
+        fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || Ok(vec![A.to_owned(), B.to_owned()]),
+            |name| {
+                asked.borrow_mut().push(name.to_owned());
+                if name == B {
+                    Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+                } else {
+                    Ok(true)
+                }
+            },
+            || {},
+        )
+        .expect("an unrelated volume's read-only answer cannot fail the check");
+        assert_eq!(*asked.borrow(), [A.to_owned()]);
+        assert!(volumes[0].read_only, "the relevant flag is filled");
+        assert!(!volumes[1].read_only, "the unrelated flag is not asked");
+    }
+
+    /// When that same gone answer comes from a volume whose flag can change the
+    /// decision, it stays listed and still fails closed with the diagnostics.
+    #[test]
+    fn a_relevant_listed_volume_that_stays_gone_on_read_only_fails_with_diagnostics() {
+        let mut volumes = [
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(2), &[], &volumes);
+        let asked_names = std::cell::RefCell::new(Vec::new());
+        let error = fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || Ok(vec![A.to_owned(), B.to_owned()]),
+            |name| {
+                asked_names.borrow_mut().push(name.to_owned());
+                if name == B {
+                    Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+                } else {
+                    Ok(false)
+                }
+            },
+            || {},
+        )
+        .expect_err("a relevant volume that is listed and cannot be asked fails the check");
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("GetVolumeInformationW {B}: ")),
+            "{text}"
+        );
+        assert!(text.contains("(os error 433)"), "{text}");
+        let asked_b = asked_names
+            .borrow()
+            .iter()
+            .filter(|n| n.as_str() == B)
+            .count();
+        assert_eq!(asked_b, 1 + GONE_RETRIES, "{text}");
+        let (times, _) = asked(&error, B);
+        assert_eq!(times, asked_b, "{text}");
+    }
+
+    /// A relevant volume whose gone answer is followed by no longer being listed is
+    /// left out, as in the main snapshot.
+    #[test]
+    fn a_relevant_volume_that_vanishes_is_left_out_of_the_read_only_snapshot() {
+        let mut volumes = [
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(2), &[], &volumes);
+        let listings = std::cell::Cell::new(0usize);
+        let asked_names = std::cell::RefCell::new(Vec::new());
+        fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || {
+                let at = listings.get();
+                listings.set(at + 1);
+                Ok(if at == 0 {
+                    vec![A.to_owned(), B.to_owned()]
+                } else {
+                    vec![A.to_owned()]
+                })
+            },
+            |name| {
+                asked_names.borrow_mut().push(name.to_owned());
+                if name == B {
+                    Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+                } else {
+                    Ok(false)
+                }
+            },
+            || {},
+        )
+        .expect("a relevant volume no longer listed is left out");
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].name, A);
+        let asked_b = asked_names
+            .borrow()
+            .iter()
+            .filter(|n| n.as_str() == B)
+            .count();
+        assert_eq!(asked_b, 1, "a vanished volume is not asked again");
+    }
+
+    /// A non-gone error on the read-only query, such as access denied, fails closed
+    /// at once rather than being retried or ignored.
+    #[test]
+    fn a_relevant_read_only_query_error_that_is_not_gone_fails_closed() {
+        let mut volumes = [
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(2), &[], &volumes);
+        let listings = std::cell::Cell::new(0usize);
+        let asked_names = std::cell::RefCell::new(Vec::new());
+        let error = fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || {
+                listings.set(listings.get() + 1);
+                Ok(vec![A.to_owned(), B.to_owned()])
+            },
+            |name| {
+                asked_names.borrow_mut().push(name.to_owned());
+                Err(query_error(
+                    format!("GetVolumeInformationW {name}"),
+                    io::Error::from_raw_os_error(5),
+                ))
+            },
+            || {},
+        )
+        .expect_err("a non-gone read-only error fails closed");
+        assert_eq!(listings.get(), 1, "not listed again");
+        assert_eq!(*asked_names.borrow(), [B.to_owned()]);
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("GetVolumeInformationW {B}: ")),
+            "{text}"
+        );
+        assert!(text.contains("(os error 5)"), "{text}");
     }
 
     fn gone() -> io::Error {
