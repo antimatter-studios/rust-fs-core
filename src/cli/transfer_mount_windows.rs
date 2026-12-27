@@ -4,7 +4,7 @@
 //! decides the mount state from that snapshot without calling any Windows
 //! API, so every host compiles and tests it. Backing files compare by file
 //! identity, not path spelling, as the Unix probes do.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Instant;
 
@@ -334,6 +334,121 @@ pub(super) fn decide<I: PartialEq>(
     Ok(state)
 }
 
+/// Indices of the mounted volumes whose read-only flag can change `decide` for
+/// `target`. Only those volumes are asked for [`Volume::read_only`]: a volume
+/// whose flag cannot change the decision may answer that it is gone while still
+/// listed without failing the check (#666). If relevance cannot be established
+/// because an extent or mount point is unknown, the flag is not asked and
+/// `decide` fails closed on the unknown extent as before.
+pub(super) fn read_only_needed<I: PartialEq>(
+    target: &Target<'_, I>,
+    attached: &[Attached<I>],
+    volumes: &[Volume],
+) -> BTreeSet<usize> {
+    let drives: BTreeSet<u32> = match target {
+        Target::Volume(name) => {
+            return volumes
+                .iter()
+                .enumerate()
+                .filter(|(_, volume)| {
+                    volume.name.eq_ignore_ascii_case(name) && !volume.mount_points.is_empty()
+                })
+                .map(|(index, _)| index)
+                .collect();
+        }
+        Target::Drive(drive) => BTreeSet::from([*drive]),
+        Target::File(identity) => attached
+            .iter()
+            .filter(|disk| &disk.backing == *identity)
+            .map(|disk| disk.drive)
+            .collect(),
+    };
+    if drives.is_empty() {
+        return BTreeSet::new();
+    }
+    volumes
+        .iter()
+        .enumerate()
+        .filter(|(_, volume)| {
+            !volume.mount_points.is_empty()
+                && volume.drives.iter().any(|drive| drives.contains(drive))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Whether `name` is one of `wanted`, comparing Windows volume names without regard
+/// to case.
+pub(super) fn is_wanted(name: &str, wanted: &BTreeSet<String>) -> bool {
+    wanted
+        .iter()
+        .any(|wanted| wanted.eq_ignore_ascii_case(name))
+}
+
+/// Ask and fill the read-only flag only for the volumes at `needed`. The query uses
+/// [`snapshot`] with the same bounded retries, relisting, wait and diagnostics as the
+/// main snapshot. A volume at `needed` that answers gone and is no longer listed is
+/// removed from `volumes`; one that stays listed is an error. Volumes outside
+/// `needed` are never asked, so an unrelated volume that answers gone cannot fail the
+/// check.
+pub(super) fn fill_read_only_flags(
+    volumes: &mut Vec<Volume>,
+    needed: &BTreeSet<usize>,
+    list: impl FnMut() -> io::Result<Vec<String>>,
+    mut ask: impl FnMut(&str) -> io::Result<bool>,
+    wait_before_relisting: impl FnMut(),
+) -> io::Result<()> {
+    let wanted: BTreeSet<String> = needed
+        .iter()
+        .map(|&index| volumes[index].name.clone())
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let queried = snapshot(
+        list,
+        |name| {
+            if !is_wanted(&name, &wanted) {
+                return Ok(Volume {
+                    name,
+                    drives: Vec::new(),
+                    mount_points: Vec::new(),
+                    read_only: false,
+                });
+            }
+            let read_only = ask(&name)?;
+            Ok(Volume {
+                name,
+                drives: Vec::new(),
+                mount_points: Vec::new(),
+                read_only,
+            })
+        },
+        wait_before_relisting,
+    )?;
+    let mut flags: BTreeMap<String, bool> = queried
+        .into_iter()
+        .map(|volume| (volume.name.to_ascii_lowercase(), volume.read_only))
+        .collect();
+    let mut index = 0usize;
+    volumes.retain_mut(|volume| {
+        let keep = if needed.contains(&index) {
+            match flags.remove(&volume.name.to_ascii_lowercase()) {
+                Some(flag) => {
+                    volume.read_only = flag;
+                    true
+                }
+                None => false,
+            }
+        } else {
+            true
+        };
+        index += 1;
+        keep
+    });
+    Ok(())
+}
+
 /// The volume serial number and file index every name of the file at `path`
 /// shares, when it has more than one name.
 #[cfg(windows)]
@@ -364,7 +479,12 @@ mod probe {
     use std::path::Path;
     use std::ptr::null_mut;
 
-    use super::{decide, device, Attached, Device, MountState, Target, Volume};
+    use std::collections::BTreeSet;
+
+    use super::{
+        decide, device, fill_read_only_flags, is_wanted, read_only_needed, Attached, Device,
+        MountState, Target, Volume,
+    };
 
     /// A file by volume serial number and file index.
     pub(super) type Identity = (u32, u64);
@@ -459,9 +579,12 @@ mod probe {
     }
 
     pub(super) fn state(image: &Path) -> io::Result<MountState> {
-        let target = match image.to_str().map(device).transpose()?.flatten() {
+        match image.to_str().map(device).transpose()?.flatten() {
             Some(Device::Drive(drive)) => {
-                return decide(Target::<Identity>::Drive(drive), &[], &volumes()?);
+                let mut volumes = volumes_for(None)?;
+                let needed = read_only_needed(&Target::<Identity>::Drive(drive), &[], &volumes);
+                fill_read_only(&mut volumes, &needed)?;
+                decide(Target::<Identity>::Drive(drive), &[], &volumes)
             }
             Some(Device::Volume(root)) => {
                 let name = if root.starts_with(r"\\?\") {
@@ -469,13 +592,20 @@ mod probe {
                 } else {
                     volume_name(&root)?
                 };
-                return decide(Target::<Identity>::Volume(&name), &[], &volumes()?);
+                let mut volumes = volumes_for(Some(&BTreeSet::from([name.clone()])))?;
+                let needed = read_only_needed(&Target::<Identity>::Volume(&name), &[], &volumes);
+                fill_read_only(&mut volumes, &needed)?;
+                decide(Target::<Identity>::Volume(&name), &[], &volumes)
             }
-            None => identity(&open_query(image)?, image)?,
-        };
-        let volumes = volumes()?;
-        let attached = attached(&volumes)?;
-        decide(Target::File(&target), &attached, &volumes)
+            None => {
+                let target = identity(&open_query(image)?, image)?;
+                let mut volumes = volumes_for(None)?;
+                let attached = attached(&volumes)?;
+                let needed = read_only_needed(&Target::File(&target), &attached, &volumes);
+                fill_read_only(&mut volumes, &needed)?;
+                decide(Target::File(&target), &attached, &volumes)
+            }
+        }
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -558,11 +688,41 @@ mod probe {
     }
 
     /// Every volume of the host, a volume that has gone in the meantime left out (see
-    /// [`super::snapshot`]).
-    fn volumes() -> io::Result<Vec<Volume>> {
-        super::snapshot(volume_names, volume, || {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        })
+    /// [`super::snapshot`]). When `wanted` names are given, only those volumes are
+    /// queried; the others are returned as placeholders, so an unrelated volume that
+    /// answers gone cannot fail a volume-targeted check.
+    fn volumes_for(wanted: Option<&BTreeSet<String>>) -> io::Result<Vec<Volume>> {
+        super::snapshot(
+            volume_names,
+            |name| {
+                if wanted.is_some_and(|wanted| !is_wanted(&name, wanted)) {
+                    return Ok(Volume {
+                        name,
+                        drives: Vec::new(),
+                        mount_points: Vec::new(),
+                        read_only: false,
+                    });
+                }
+                volume(name)
+            },
+            wait_before_relisting,
+        )
+    }
+
+    fn wait_before_relisting() {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+
+    /// Ask the read-only flag only for the volumes in `needed`, through the shared
+    /// snapshot retries, relisting, wait and diagnostics.
+    fn fill_read_only(volumes: &mut Vec<Volume>, needed: &BTreeSet<usize>) -> io::Result<()> {
+        fill_read_only_flags(
+            volumes,
+            needed,
+            volume_names,
+            read_only,
+            wait_before_relisting,
+        )
     }
 
     fn volume_names() -> io::Result<Vec<String>> {
@@ -591,20 +751,20 @@ mod probe {
         Ok(names)
     }
 
-    /// Only a mounted volume can mount a target, so only those are placed
-    /// on drives and checked for the read-only flag.
+    /// Only a mounted volume can mount a target, so only those are placed on drives.
+    /// The read-only flag is filled later for the volumes that need it.
     fn volume(name: String) -> io::Result<Volume> {
         let mount_points = mount_points(&name)?;
-        let (drives, read_only) = if mount_points.is_empty() {
-            (Vec::new(), false)
+        let drives = if mount_points.is_empty() {
+            Vec::new()
         } else {
-            (drives(&name)?, read_only(&name)?)
+            drives(&name)?
         };
         Ok(Volume {
             name,
             drives,
             mount_points,
-            read_only,
+            read_only: false,
         })
     }
 
@@ -977,6 +1137,241 @@ mod tests {
             decide(Target::<u64>::Drive(1), &[], &idle).unwrap(),
             MountState::default()
         );
+    }
+
+    /// Only a volume whose read-only flag can change the target's decision needs that
+    /// query. Run 51209343856: an unrelated volume's read-only query answered 433 while
+    /// it was still listed, and the transfer failed although that answer could not
+    /// affect the target image (#666).
+    #[test]
+    fn unrelated_volumes_do_not_need_their_read_only_flag_asked() {
+        let volumes = [
+            volume(A, &[1], &[r"G:\"], true),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        assert_eq!(
+            read_only_needed(&Target::<u64>::Volume(A), &[], &volumes),
+            BTreeSet::from([0]),
+            "a volume target needs only its own flag"
+        );
+        let siblings = [
+            volume(A, &[1], &[r"G:\"], true),
+            volume(B, &[1], &[r"H:\"], false),
+        ];
+        assert_eq!(
+            read_only_needed(&Target::<u64>::Volume(A), &[], &siblings),
+            BTreeSet::from([0]),
+            "another volume on the same drive is not the target volume"
+        );
+        assert_eq!(
+            read_only_needed(&Target::<u64>::Drive(1), &[], &volumes),
+            BTreeSet::from([0]),
+            "a drive target needs only mounted volumes on that drive"
+        );
+        let attached = [Attached {
+            backing: 7u64,
+            drive: 2,
+        }];
+        assert_eq!(
+            read_only_needed(&Target::File(&7), &attached, &volumes),
+            BTreeSet::from([1]),
+            "a file target needs only volumes on its attached drives"
+        );
+        assert!(
+            read_only_needed(&Target::File(&8), &attached, &volumes).is_empty(),
+            "an image attached to no virtual disk needs no read-only answer"
+        );
+        let unplaced = [volume(B, &[], &[r"H:\"], false)];
+        assert!(
+            read_only_needed(&Target::<u64>::Drive(1), &[], &unplaced).is_empty(),
+            "without extents decide fails closed before reading the flag"
+        );
+        let idle = [volume(A, &[], &[], false)];
+        assert!(
+            read_only_needed(&Target::<u64>::Volume(A), &[], &idle).is_empty(),
+            "an unmounted volume needs no read-only answer"
+        );
+    }
+
+    /// Windows volume names are compared without regard to case, for the wanted
+    /// volume set and for filling the read-only flags.
+    #[test]
+    fn volume_queries_match_names_without_regard_to_case() {
+        let wanted = BTreeSet::from([A.to_owned()]);
+        assert!(is_wanted(&A.to_ascii_lowercase(), &wanted));
+        assert!(is_wanted(A, &wanted));
+        assert!(!is_wanted(B, &wanted));
+
+        let mut volumes = vec![volume(A, &[1], &[r"G:\"], false)];
+        let needed = read_only_needed(&Target::<u64>::Drive(1), &[], &volumes);
+        fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || Ok(vec![A.to_ascii_lowercase()]),
+            |name| {
+                assert!(name.eq_ignore_ascii_case(A), "{name}");
+                Ok(true)
+            },
+            || {},
+        )
+        .unwrap();
+        assert!(
+            volumes[0].read_only,
+            "the flag was filled by a lower-case name"
+        );
+    }
+
+    /// Run 51209343856: an unrelated listed volume answered 433 to its read-only
+    /// query and stayed listed, and failed a transfer it could not affect (#666).
+    #[test]
+    fn an_unrelated_listed_volume_that_answers_gone_on_read_only_does_not_fail_the_check() {
+        let mut volumes = vec![
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(1), &[], &volumes);
+        let asked = std::cell::RefCell::new(Vec::new());
+        fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || Ok(vec![A.to_owned(), B.to_owned()]),
+            |name| {
+                asked.borrow_mut().push(name.to_owned());
+                if name == B {
+                    Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+                } else {
+                    Ok(true)
+                }
+            },
+            || {},
+        )
+        .expect("an unrelated volume's read-only answer cannot fail the check");
+        assert_eq!(*asked.borrow(), [A.to_owned()]);
+        assert!(volumes[0].read_only, "the relevant flag is filled");
+        assert!(!volumes[1].read_only, "the unrelated flag is not asked");
+    }
+
+    /// When that same gone answer comes from a volume whose flag can change the
+    /// decision, it stays listed and still fails closed with the diagnostics.
+    #[test]
+    fn a_relevant_listed_volume_that_stays_gone_on_read_only_fails_with_diagnostics() {
+        let mut volumes = vec![
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(2), &[], &volumes);
+        let asked_names = std::cell::RefCell::new(Vec::new());
+        let error = fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || Ok(vec![A.to_owned(), B.to_owned()]),
+            |name| {
+                asked_names.borrow_mut().push(name.to_owned());
+                if name == B {
+                    Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+                } else {
+                    Ok(false)
+                }
+            },
+            || {},
+        )
+        .expect_err("a relevant volume that is listed and cannot be asked fails the check");
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("GetVolumeInformationW {B}: ")),
+            "{text}"
+        );
+        assert!(text.contains("(os error 433)"), "{text}");
+        let asked_b = asked_names
+            .borrow()
+            .iter()
+            .filter(|n| n.as_str() == B)
+            .count();
+        assert_eq!(asked_b, 1 + GONE_RETRIES, "{text}");
+        let (times, _) = asked(&error, B);
+        assert_eq!(times, asked_b, "{text}");
+    }
+
+    /// A relevant volume whose gone answer is followed by no longer being listed is
+    /// left out, as in the main snapshot.
+    #[test]
+    fn a_relevant_volume_that_vanishes_is_left_out_of_the_read_only_snapshot() {
+        let mut volumes = vec![
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(2), &[], &volumes);
+        let listings = std::cell::Cell::new(0usize);
+        let asked_names = std::cell::RefCell::new(Vec::new());
+        fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || {
+                let at = listings.get();
+                listings.set(at + 1);
+                Ok(if at == 0 {
+                    vec![A.to_owned(), B.to_owned()]
+                } else {
+                    vec![A.to_owned()]
+                })
+            },
+            |name| {
+                asked_names.borrow_mut().push(name.to_owned());
+                if name == B {
+                    Err(query_error(format!("GetVolumeInformationW {name}"), gone()))
+                } else {
+                    Ok(false)
+                }
+            },
+            || {},
+        )
+        .expect("a relevant volume no longer listed is left out");
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].name, A);
+        let asked_b = asked_names
+            .borrow()
+            .iter()
+            .filter(|n| n.as_str() == B)
+            .count();
+        assert_eq!(asked_b, 1, "a vanished volume is not asked again");
+    }
+
+    /// A non-gone error on the read-only query, such as access denied, fails closed
+    /// at once rather than being retried or ignored.
+    #[test]
+    fn a_relevant_read_only_query_error_that_is_not_gone_fails_closed() {
+        let mut volumes = vec![
+            volume(A, &[1], &[r"G:\"], false),
+            volume(B, &[2], &[r"H:\"], false),
+        ];
+        let needed = read_only_needed(&Target::<u64>::Drive(2), &[], &volumes);
+        let listings = std::cell::Cell::new(0usize);
+        let asked_names = std::cell::RefCell::new(Vec::new());
+        let error = fill_read_only_flags(
+            &mut volumes,
+            &needed,
+            || {
+                listings.set(listings.get() + 1);
+                Ok(vec![A.to_owned(), B.to_owned()])
+            },
+            |name| {
+                asked_names.borrow_mut().push(name.to_owned());
+                Err(query_error(
+                    format!("GetVolumeInformationW {name}"),
+                    io::Error::from_raw_os_error(5),
+                ))
+            },
+            || {},
+        )
+        .expect_err("a non-gone read-only error fails closed");
+        assert_eq!(listings.get(), 1, "not listed again");
+        assert_eq!(*asked_names.borrow(), [B.to_owned()]);
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("GetVolumeInformationW {B}: ")),
+            "{text}"
+        );
+        assert!(text.contains("(os error 5)"), "{text}");
     }
 
     fn gone() -> io::Error {
