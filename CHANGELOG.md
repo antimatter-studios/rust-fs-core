@@ -12,6 +12,38 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-27
+
+### Added
+
+- **`scripts/io-mark.sh` says what a CI step cost the disks.** Called between steps, it prints what the step wrote, how long it took, its write requests per second, and the share of that time the whole machine stalled on I/O. It says so when a figure cannot be measured, never fails, and can be called for a step its time limit stopped.
+
+- **`release-cli.yml` takes a `crate` input, off by default.** With `crate: true` it refuses to publish a release that has no `.crate` attached.
+
+- **The `upload-artifact` action waits for the artifact service before it
+  uploads.** `actions/upload-artifact` gives up at once when its connection is
+  refused, so a moment's outage failed a job whose tests had passed. The action
+  waits up to 120 seconds, prints each refused attempt with its time, and then
+  uploads once. A missing file is an error unless the caller says otherwise.
+
+### Changed
+
+- **The Windows mount check says how often and for how long it asked a volume.** When a volume answers that it is gone but stays listed, the check still stops the transfer, and its error now gives the number of times the volume was asked, the milliseconds that took, and how long the volume had stayed listed.
+
+### Fixed
+
+- **`install-jq` refuses a kept copy its release does not vouch for.** The copy
+  was checked against a SHA-256 from the same cache entry, so replacing both
+  went unnoticed. It must now match the digest the releases API publishes, or
+  the release's `sha256sum.txt`. When neither host answers, the copy is still
+  installed, with a warning that nothing outside the cache vouches for it.
+
+- **A driver's release becomes public only when its tools are attached.** `release-cli.yml` creates the release as a draft, or completes the draft its caller made, and publishes it after every asset is stored. It becomes latest only when no published release has a higher version. A caller that creates the release itself must create it with `--draft`, in the same change that moves its pin to this version.
+
+- **A package leg that gets no runner stops `release-cli.yml` at once.** The attach job no longer starts after a cancelled leg, so the run completes and `gh run rerun --failed` can run the lost leg again. Before, the attach job waited for a runner although it could only fail.
+
+- **A Windows volume that has no file system yet no longer fails an unrelated transfer.** The mount check asks every mounted volume, and one that answered 1005, as a volume does before it is formatted, stopped the transfer at once. It is now asked again like a volume that is going away, and one that is still listed and still answers 1005 after the tries stops the transfer as before.
+
 ## [0.7.2] — 2026-12-23
 
 ### Added
@@ -1505,7 +1537,8 @@ rather than by recollection.
 - `OwnedRwSlice` and the `fs_core_device_slice_ro` / `_rw` C ABI, for
   addressing a partition inside a whole-disk device.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.6.0...v0.7.0
