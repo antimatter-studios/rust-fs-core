@@ -334,6 +334,49 @@ pub(super) fn decide<I: PartialEq>(
     Ok(state)
 }
 
+/// Indices of the mounted volumes whose read-only flag can change `decide` for
+/// `target`. Only those volumes are asked for [`Volume::read_only`]: a volume
+/// whose flag cannot change the decision may answer that it is gone while still
+/// listed without failing the check (#666). If relevance cannot be established
+/// because an extent or mount point is unknown, the flag is not asked and
+/// `decide` fails closed on the unknown extent as before.
+pub(super) fn read_only_needed<I: PartialEq>(
+    target: &Target<'_, I>,
+    attached: &[Attached<I>],
+    volumes: &[Volume],
+) -> BTreeSet<usize> {
+    let drives: BTreeSet<u32> = match target {
+        Target::Volume(name) => {
+            return volumes
+                .iter()
+                .enumerate()
+                .filter(|(_, volume)| {
+                    volume.name.eq_ignore_ascii_case(name) && !volume.mount_points.is_empty()
+                })
+                .map(|(index, _)| index)
+                .collect();
+        }
+        Target::Drive(drive) => BTreeSet::from([*drive]),
+        Target::File(identity) => attached
+            .iter()
+            .filter(|disk| &disk.backing == *identity)
+            .map(|disk| disk.drive)
+            .collect(),
+    };
+    if drives.is_empty() {
+        return BTreeSet::new();
+    }
+    volumes
+        .iter()
+        .enumerate()
+        .filter(|(_, volume)| {
+            !volume.mount_points.is_empty()
+                && volume.drives.iter().any(|drive| drives.contains(drive))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 /// The volume serial number and file index every name of the file at `path`
 /// shares, when it has more than one name.
 #[cfg(windows)]
@@ -364,7 +407,9 @@ mod probe {
     use std::path::Path;
     use std::ptr::null_mut;
 
-    use super::{decide, device, Attached, Device, MountState, Target, Volume};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::{decide, device, read_only_needed, Attached, Device, MountState, Target, Volume};
 
     /// A file by volume serial number and file index.
     pub(super) type Identity = (u32, u64);
@@ -459,9 +504,12 @@ mod probe {
     }
 
     pub(super) fn state(image: &Path) -> io::Result<MountState> {
-        let target = match image.to_str().map(device).transpose()?.flatten() {
+        match image.to_str().map(device).transpose()?.flatten() {
             Some(Device::Drive(drive)) => {
-                return decide(Target::<Identity>::Drive(drive), &[], &volumes()?);
+                let mut volumes = volumes_for(None)?;
+                let needed = read_only_needed(&Target::<Identity>::Drive(drive), &[], &volumes);
+                fill_read_only(&mut volumes, &needed)?;
+                decide(Target::<Identity>::Drive(drive), &[], &volumes)
             }
             Some(Device::Volume(root)) => {
                 let name = if root.starts_with(r"\\?\") {
@@ -469,13 +517,20 @@ mod probe {
                 } else {
                     volume_name(&root)?
                 };
-                return decide(Target::<Identity>::Volume(&name), &[], &volumes()?);
+                let mut volumes = volumes_for(Some(&BTreeSet::from([name.clone()])))?;
+                let needed = read_only_needed(&Target::<Identity>::Volume(&name), &[], &volumes);
+                fill_read_only(&mut volumes, &needed)?;
+                decide(Target::<Identity>::Volume(&name), &[], &volumes)
             }
-            None => identity(&open_query(image)?, image)?,
-        };
-        let volumes = volumes()?;
-        let attached = attached(&volumes)?;
-        decide(Target::File(&target), &attached, &volumes)
+            None => {
+                let target = identity(&open_query(image)?, image)?;
+                let mut volumes = volumes_for(None)?;
+                let attached = attached(&volumes)?;
+                let needed = read_only_needed(&Target::File(&target), &attached, &volumes);
+                fill_read_only(&mut volumes, &needed)?;
+                decide(Target::File(&target), &attached, &volumes)
+            }
+        }
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -558,11 +613,86 @@ mod probe {
     }
 
     /// Every volume of the host, a volume that has gone in the meantime left out (see
-    /// [`super::snapshot`]).
-    fn volumes() -> io::Result<Vec<Volume>> {
-        super::snapshot(volume_names, volume, || {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        })
+    /// [`super::snapshot`]). When `wanted` names are given, only those volumes are
+    /// queried; the others are returned as placeholders, so an unrelated volume that
+    /// answers gone cannot fail a volume-targeted check.
+    fn volumes_for(wanted: Option<&BTreeSet<String>>) -> io::Result<Vec<Volume>> {
+        super::snapshot(
+            volume_names,
+            |name| {
+                if wanted.is_some_and(|wanted| !wanted.contains(&name)) {
+                    return Ok(Volume {
+                        name,
+                        drives: Vec::new(),
+                        mount_points: Vec::new(),
+                        read_only: false,
+                    });
+                }
+                volume(name)
+            },
+            wait_before_relisting,
+        )
+    }
+
+    fn wait_before_relisting() {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+
+    /// Ask the read-only flag only for the volumes in `needed`. The query uses the same
+    /// bounded retries, relisting and wait as the main snapshot. A volume that answers
+    /// gone and is no longer listed is removed; one that stays listed is an error with
+    /// the query's diagnostics. Volumes outside `needed` keep their placeholder flag,
+    /// which `decide` never reads.
+    fn fill_read_only(volumes: &mut Vec<Volume>, needed: &BTreeSet<usize>) -> io::Result<()> {
+        let wanted: BTreeSet<String> = needed
+            .iter()
+            .map(|&index| volumes[index].name.clone())
+            .collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let queried = super::snapshot(
+            volume_names,
+            |name| {
+                if !wanted.contains(&name) {
+                    return Ok(Volume {
+                        name,
+                        drives: Vec::new(),
+                        mount_points: Vec::new(),
+                        read_only: false,
+                    });
+                }
+                let read_only = read_only(&name)?;
+                Ok(Volume {
+                    name,
+                    drives: Vec::new(),
+                    mount_points: Vec::new(),
+                    read_only,
+                })
+            },
+            wait_before_relisting,
+        )?;
+        let mut flags: BTreeMap<String, bool> = queried
+            .into_iter()
+            .map(|volume| (volume.name, volume.read_only))
+            .collect();
+        let mut index = 0usize;
+        volumes.retain_mut(|volume| {
+            let keep = if needed.contains(&index) {
+                match flags.remove(&volume.name) {
+                    Some(flag) => {
+                        volume.read_only = flag;
+                        true
+                    }
+                    None => false,
+                }
+            } else {
+                true
+            };
+            index += 1;
+            keep
+        });
+        Ok(())
     }
 
     fn volume_names() -> io::Result<Vec<String>> {
@@ -591,20 +721,20 @@ mod probe {
         Ok(names)
     }
 
-    /// Only a mounted volume can mount a target, so only those are placed
-    /// on drives and checked for the read-only flag.
+    /// Only a mounted volume can mount a target, so only those are placed on drives.
+    /// The read-only flag is filled later for the volumes that need it.
     fn volume(name: String) -> io::Result<Volume> {
         let mount_points = mount_points(&name)?;
-        let (drives, read_only) = if mount_points.is_empty() {
-            (Vec::new(), false)
+        let drives = if mount_points.is_empty() {
+            Vec::new()
         } else {
-            (drives(&name)?, read_only(&name)?)
+            drives(&name)?
         };
         Ok(Volume {
             name,
             drives,
             mount_points,
-            read_only,
+            read_only: false,
         })
     }
 
