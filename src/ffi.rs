@@ -377,6 +377,18 @@ pub unsafe extern "C" fn fs_core_device_read_at(
         set_last_error("fs_core_device_read_at: buf is null");
         return FsCoreErrorCode::NullArg;
     }
+    if len > isize::MAX as usize {
+        set_last_error(format!(
+            "fs_core_device_read_at: length {len} exceeds isize::MAX"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
+    }
+    if offset.checked_add(len as u64).is_none() {
+        set_last_error(format!(
+            "fs_core_device_read_at: offset {offset} plus length {len} overflows u64"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
+    }
     ffi_guard(|| {
         let slice_buf = unsafe { slice::from_raw_parts_mut(buf, len) };
         unsafe { (*handle).inner.read_at(offset, slice_buf) }
@@ -400,6 +412,18 @@ pub unsafe extern "C" fn fs_core_device_write_at(
     if buf.is_null() {
         set_last_error("fs_core_device_write_at: buf is null");
         return FsCoreErrorCode::NullArg;
+    }
+    if len > isize::MAX as usize {
+        set_last_error(format!(
+            "fs_core_device_write_at: length {len} exceeds isize::MAX"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
+    }
+    if offset.checked_add(len as u64).is_none() {
+        set_last_error(format!(
+            "fs_core_device_write_at: offset {offset} plus length {len} overflows u64"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
     }
     ffi_guard(|| {
         let slice_buf = unsafe { slice::from_raw_parts(buf, len) };
@@ -961,10 +985,15 @@ mod tests {
         // wraps. The third is the ordinary past-end read, which the
         // pre-fix code also handled -- it is here so a guard that
         // refused everything would not look like a pass.
-        for (what, offset, want) in [
-            ("the very top of the address space", u64::MAX, 8usize),
-            ("an offset whose sum with len wraps", u64::MAX - 2, 8usize),
-            ("an ordinary past-end read", 64u64, 8usize),
+        for (what, offset, want, trampoline) in [
+            ("the very top of the address space", u64::MAX, 8usize, false),
+            (
+                "an offset whose sum with len wraps",
+                u64::MAX - 2,
+                8usize,
+                false,
+            ),
+            ("an ordinary past-end read", 64u64, 8usize, true),
         ] {
             let mut buf = [0u8; 8];
             let rc = unsafe { fs_core_device_read_at(h, offset, buf.as_mut_ptr(), want) };
@@ -977,13 +1006,33 @@ mod tests {
             );
             assert_ne!(rc, FsCoreErrorCode::Ok, "{what}: must not succeed");
             let msg = cb_last_error().unwrap_or_default();
-            assert!(
-                msg.contains("callback read returned 5"),
-                "{what}: the refusal must come from the trampoline's own \
-                 out-of-bounds path, not from a panic caught by ffi_guard. \
-                 last error was {msg:?}"
-            );
+            if trampoline {
+                assert!(
+                    msg.contains("callback read returned 5"),
+                    "{what}: the refusal must come from the trampoline's own \
+                     out-of-bounds path, not from a panic caught by ffi_guard. \
+                     last error was {msg:?}"
+                );
+            } else {
+                assert_eq!(
+                    rc,
+                    FsCoreErrorCode::OutOfBounds,
+                    "{what}: the FFI entry point must reject offset+len overflow before slicing"
+                );
+                assert!(
+                    msg.contains("overflows u64"),
+                    "{what}: expected the front-door overflow refusal, got {msg:?}"
+                );
+            }
         }
+        // The trampoline's own bounds arithmetic is still reachable outside the
+        // FFI entry point's overflow guard, and must refuse rather than panic.
+        let mut buf = [0u8; 8];
+        let err = unsafe { (*h).inner().read_at(u64::MAX, &mut buf) }.unwrap_err();
+        assert!(
+            err.to_string().contains("callback read returned 5"),
+            "the trampoline's own out-of-bounds path refused with {err}"
+        );
         unsafe { fs_core_device_close(h) };
     }
 
@@ -1007,10 +1056,10 @@ mod tests {
         assert!(!h.is_null());
 
         let payload = [0xEEu8; 8];
-        for (what, offset) in [
-            ("the very top of the address space", u64::MAX),
-            ("an offset whose sum with len wraps", u64::MAX - 2),
-            ("an ordinary past-end write", 64u64),
+        for (what, offset, trampoline) in [
+            ("the very top of the address space", u64::MAX, false),
+            ("an offset whose sum with len wraps", u64::MAX - 2, false),
+            ("an ordinary past-end write", 64u64, true),
         ] {
             let rc = unsafe { fs_core_device_write_at(h, offset, payload.as_ptr(), payload.len()) };
             assert_ne!(
@@ -1022,13 +1071,32 @@ mod tests {
             );
             assert_ne!(rc, FsCoreErrorCode::Ok, "{what}: must not succeed");
             let msg = cb_last_error().unwrap_or_default();
-            assert!(
-                msg.contains("callback write returned 5"),
-                "{what}: the refusal must come from the trampoline's own \
-                 out-of-bounds path, not from a panic caught by ffi_guard. \
-                 last error was {msg:?}"
-            );
+            if trampoline {
+                assert!(
+                    msg.contains("callback write returned 5"),
+                    "{what}: the refusal must come from the trampoline's own \
+                     out-of-bounds path, not from a panic caught by ffi_guard. \
+                     last error was {msg:?}"
+                );
+            } else {
+                assert_eq!(
+                    rc,
+                    FsCoreErrorCode::OutOfBounds,
+                    "{what}: the FFI entry point must reject offset+len overflow before slicing"
+                );
+                assert!(
+                    msg.contains("overflows u64"),
+                    "{what}: expected the front-door overflow refusal, got {msg:?}"
+                );
+            }
         }
+        // The trampoline's own bounds arithmetic is still reachable outside the
+        // FFI entry point's overflow guard, and must refuse rather than panic.
+        let err = unsafe { (*h).inner().write_at(u64::MAX, &payload) }.unwrap_err();
+        assert!(
+            err.to_string().contains("callback write returned 5"),
+            "the trampoline's own out-of-bounds path refused with {err}"
+        );
         unsafe { fs_core_device_close(h) };
         // Nothing was written anywhere: a refused write must not have
         // narrowed a wild offset into a plausible one on the way out.

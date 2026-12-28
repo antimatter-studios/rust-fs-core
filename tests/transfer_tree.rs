@@ -1338,3 +1338,21 @@ mod links {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn name_probes_are_not_predictable_from_pid_and_counter() {
+    let (root, src, dest) = scratch("probe-squat");
+    fs::create_dir(&dest).unwrap();
+    fs::write(src.join("file"), b"data").unwrap();
+    let pid = std::process::id();
+    for n in 0..1000u32 {
+        fs::create_dir(dest.join(format!(".core-name-probe-{pid}-{n}"))).unwrap();
+    }
+    let result = run(&src, &dest, false);
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        crate::bounded::small_file(dest.join("file")).unwrap(),
+        b"data"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

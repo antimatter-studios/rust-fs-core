@@ -335,3 +335,50 @@ fn closing_null_slice_handle_is_safe_noop() {
         fs_core_device_close(ptr::null_mut());
     }
 }
+
+struct NoopDevice;
+impl fs_core::BlockRead for NoopDevice {
+    fn read_at(&self, _: u64, _: &mut [u8]) -> Result<(), fs_core::Error> {
+        Ok(())
+    }
+    fn size_bytes(&self) -> u64 {
+        64
+    }
+}
+impl fs_core::BlockDevice for NoopDevice {
+    fn write_at(&self, _: u64, _: &[u8]) -> Result<(), fs_core::Error> {
+        Ok(())
+    }
+}
+
+fn noop_handle() -> *mut fs_core::ffi::FsCoreDevice {
+    fs_core::ffi::FsCoreDevice::into_handle(std::sync::Arc::new(NoopDevice))
+}
+
+#[test]
+fn oversized_len_and_offset_overflow_are_rejected_before_slicing() {
+    unsafe {
+        let reader = noop_handle();
+        let writer = noop_handle();
+        let mut byte = 0u8;
+        let huge = isize::MAX as usize + 1;
+        assert_eq!(
+            fs_core_device_read_at(reader, 0, &mut byte, huge),
+            FsCoreErrorCode::OutOfBounds
+        );
+        assert_eq!(
+            fs_core_device_write_at(writer, 0, &byte, huge),
+            FsCoreErrorCode::OutOfBounds
+        );
+        assert_eq!(
+            fs_core_device_read_at(reader, u64::MAX, &mut byte, 1),
+            FsCoreErrorCode::OutOfBounds
+        );
+        assert_eq!(
+            fs_core_device_write_at(writer, u64::MAX, &byte, 1),
+            FsCoreErrorCode::OutOfBounds
+        );
+        fs_core_device_close(reader);
+        fs_core_device_close(writer);
+    }
+}

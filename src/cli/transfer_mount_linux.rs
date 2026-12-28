@@ -197,8 +197,32 @@ fn btrfs_members(sysfs: &Path, devices: &HashSet<String>) -> io::Result<HashSet<
     Ok(members)
 }
 
+const ZPOOL_LOCATIONS: [&str; 4] = [
+    "/usr/sbin/zpool",
+    "/sbin/zpool",
+    "/usr/bin/zpool",
+    "/bin/zpool",
+];
+
+fn trusted_zpool_paths() -> Vec<PathBuf> {
+    ZPOOL_LOCATIONS.iter().map(PathBuf::from).collect()
+}
+
+fn resolve_zpool_path(candidates: &[PathBuf]) -> io::Result<PathBuf> {
+    for candidate in candidates {
+        if candidate.is_absolute() && fs::metadata(candidate).is_ok_and(|m| m.is_file()) {
+            return Ok(candidate.clone());
+        }
+    }
+    Err(invalid(format!(
+        "cannot resolve zfs pool membership: zpool not found in trusted locations ({})",
+        ZPOOL_LOCATIONS.join(", ")
+    )))
+}
+
 fn zpool_status() -> io::Result<String> {
-    let output = Command::new("zpool")
+    let program = resolve_zpool_path(&trusted_zpool_paths())?;
+    let output = Command::new(&program)
         .args(["status", "-P"])
         .output()
         .map_err(|err| invalid(format!("cannot resolve zfs pool membership: zpool: {err}")))?;
@@ -408,6 +432,40 @@ mod tests {
 
     fn unresolved(source: &str) -> io::Result<String> {
         Err(invalid(format!("unexpected source lookup {source}")))
+    }
+
+    #[test]
+    fn zpool_is_resolved_from_trusted_absolute_locations_not_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let tree = TestTree::new();
+        let bin = tree.0.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let fake = bin.join("zpool");
+        let marker = tree.0.join("fake-zpool-ran");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\necho ran > '{}'\nprintf '  pool: squat\\n'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+                .unwrap();
+        let old = std::env::var_os("PATH");
+        std::env::set_var("PATH", path);
+        let result = zpool_status();
+        match old {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+        assert!(
+            !marker.exists(),
+            "zpool was resolved through PATH instead of trusted absolute locations: {result:?}"
+        );
     }
 
     #[test]
