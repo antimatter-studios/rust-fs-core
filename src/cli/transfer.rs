@@ -41,8 +41,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use clap::{Arg, ArgAction, ArgMatches};
 use sha2::{Digest, Sha256};
@@ -452,8 +453,14 @@ fn export_to_file_observed(
             parent.display()
         )));
     }
+    #[cfg(target_os = "linux")]
+    let existing_acl = if existing.is_some() {
+        xattr::get(path, "system.posix_acl_access").ok().flatten()
+    } else {
+        None
+    };
 
-    let (staging, mut file) = create_staging(parent, name)?;
+    let (staging, anchor, mut file) = create_staging(parent, name)?;
     let copied = if options.sparse.preserve_sparse {
         pump(source, &mut SparseFile(&mut file), update, cancellation)
     } else {
@@ -464,24 +471,35 @@ fn export_to_file_observed(
             file.set_len(copied.bytes)
                 .map_err(|e| CliError::failed(format!("set sparse length: {e}")))?;
         }
+        apply_destination_metadata(
+            &file,
+            &staging,
+            path,
+            existing.as_ref(),
+            #[cfg(target_os = "linux")]
+            existing_acl.as_deref(),
+        )?;
         let synced = sync(&mut file, &staging);
         cancellation.check(copied.bytes, copied.bytes)?;
         synced.map_err(|e| CliError::failed(format!("sync {}: {e}", staging.display())))?;
         Ok(copied)
     });
-    drop(file);
     let published = copied.and_then(|copied| {
         if options.verify {
-            verify_staging(&staging, &copied, cancellation)?;
+            verify_staging(&mut file, &staging, &copied, cancellation)?;
         }
         cancellation.check(copied.bytes, copied.bytes)?;
-        publish(&staging, path, replace)?;
+        publish(&file, &staging, anchor.as_deref(), path, replace)?;
         Ok(copied)
     });
+    drop(file);
     let mut copied = match published {
         Ok(copied) => copied,
         Err(e) => {
             let _ = fs::remove_file(&staging);
+            if let Some(anchor) = &anchor {
+                let _ = fs::remove_file(anchor);
+            }
             return Err(e);
         }
     };
@@ -547,12 +565,13 @@ pub fn refuse_image_alias(image: &Path, local: &Path) -> Result<(), CliError> {
 /// Read until EOF, including any unexpected trailing bytes. The original
 /// copy buffer has already been dropped, so verification holds one chunk.
 fn verify_staging(
+    file: &mut File,
     staging: &Path,
     expected: &Copied,
     cancellation: &Cancellation,
 ) -> Result<(), CliError> {
     let failed = |e| CliError::failed(format!("verify {}: {e}", staging.display()));
-    let mut file = File::open(staging).map_err(failed)?;
+    file.seek(SeekFrom::Start(0)).map_err(failed)?;
     let mut buf = vec![0u8; CHUNK];
     let mut digest = Sha256::new();
     let mut bytes = 0u64;
@@ -595,23 +614,138 @@ fn exists(path: &Path) -> CliError {
     ))
 }
 
-/// A new, empty file under a hidden name beside the destination. The
-/// name is never one that exists: it is created exclusively, and the next
-/// candidate is tried when it is taken.
-fn create_staging(parent: &Path, name: &OsStr) -> Result<(PathBuf, File), CliError> {
+/// Two unpredictable decimal groups, keeping a temporary name recognisable
+/// as `.NAME.#-#.partial` while preventing a squatter from reserving it.
+pub(super) fn fresh_suffix() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut first = random_u64() ^ seq;
+    let mut second = random_u64() ^ (seq << 1);
+    // Keep every group non-empty and decimal so test instrumentation that
+    // folds digits still recognises the temporary shape.
+    first %= 1_000_000_000_000_000_000;
+    second %= 1_000_000_000_000_000_000;
+    format!("{first}-{second}")
+}
+
+fn random_u64() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut seed = now ^ ((std::process::id() as u64) << 32);
+    #[cfg(unix)]
+    {
+        if let Ok(mut source) = File::open("/dev/urandom") {
+            let mut bytes = [0u8; 8];
+            if source.read_exact(&mut bytes).is_ok() {
+                seed ^= u64::from_ne_bytes(bytes);
+            }
+        }
+    }
+    seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    seed = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    seed = (seed ^ (seed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    seed ^ (seed >> 31)
+}
+
+// Preserve the replaced destination's mode, and its ownership where this
+// process may set it, on the private staging file before publication.
+#[cfg(unix)]
+extern "C" {
+    fn fchown(fd: std::os::fd::RawFd, owner: u32, group: u32) -> std::ffi::c_int;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_destination_metadata(
+    file: &File,
+    staging: &Path,
+    path: &Path,
+    existing: Option<&fs::Metadata>,
+    #[cfg(target_os = "linux")] existing_acl: Option<&[u8]>,
+) -> Result<(), CliError> {
+    let _ = (staging, path, existing);
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let mode = existing.map_or(0o600, |meta| meta.mode() & 0o7777);
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|e| {
+                CliError::failed(format!("set permissions for {}: {e}", path.display()))
+            })?;
+        if let Some(meta) = existing {
+            // Best effort: an unprivileged process may not be able to give
+            // the file an owner it does not control.
+            let _ = unsafe { fchown(file.as_raw_fd(), meta.uid(), meta.gid()) };
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(acl) = existing_acl {
+        xattr::set(staging, "system.posix_acl_access", acl).map_err(|e| {
+            CliError::failed(format!("preserve access ACL for {}: {e}", path.display()))
+        })?;
+    }
+    #[cfg(not(unix))]
+    let _ = staging;
+    Ok(())
+}
+
+/// A new, empty file under a hidden, unpredictable name beside the
+/// destination. It is private while staged and created exclusively, and
+/// another candidate is tried when one is taken.
+fn create_staging(
+    parent: &Path,
+    name: &OsStr,
+) -> Result<(PathBuf, Option<PathBuf>, File), CliError> {
     // The stem only has to be recognisable; it is shortened so that a
     // destination name near the length limit still leaves room for the
     // suffix.
     let stem: String = name.to_string_lossy().chars().take(100).collect();
-    let pid = std::process::id();
-    for n in 0..1000u32 {
-        let staging = parent.join(format!(".{stem}.{pid}-{n}.partial"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
+    for _ in 0..1000u32 {
+        let staging = parent.join(format!(".{stem}.{}.partial", fresh_suffix()));
+        #[allow(unused_mut)]
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
         {
-            Ok(file) => return Ok((staging, file)),
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&staging) {
+            Ok(file) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+                        let _ = fs::remove_file(&staging);
+                        return Err(CliError::failed(format!(
+                            "set permissions on {}: {e}",
+                            staging.display()
+                        )));
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                let anchor = if Path::new("/proc/self/fd").is_dir() {
+                    let mut chosen = None;
+                    for _ in 0..1000u32 {
+                        let candidate = parent.join(format!(".{stem}.{}.anchor", fresh_suffix()));
+                        match fs::hard_link(&staging, &candidate) {
+                            Ok(()) => {
+                                chosen = Some(candidate);
+                                break;
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    chosen
+                } else {
+                    None
+                };
+                #[cfg(not(target_os = "linux"))]
+                let anchor = None;
+                return Ok((staging, anchor, file));
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 return Err(CliError::failed(format!(
@@ -627,20 +761,112 @@ fn create_staging(parent: &Path, name: &OsStr) -> Result<(PathBuf, File), CliErr
     )))
 }
 
-/// Give the complete staging file its real name.
-fn publish(staging: &Path, path: &Path, replace: bool) -> Result<(), CliError> {
+#[cfg(target_os = "linux")]
+fn link_open_file(file: &File, destination: &Path) -> io::Result<()> {
+    use std::ffi::{c_char, c_int, CString};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn linkat(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_int,
+        ) -> c_int;
+    }
+    const AT_FDCWD: c_int = -100;
+    const AT_SYMLINK_FOLLOW: c_int = 0x400;
+    let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let target = CString::new(destination.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let rc = unsafe {
+        linkat(
+            AT_FDCWD,
+            source.as_ptr(),
+            AT_FDCWD,
+            target.as_ptr(),
+            AT_SYMLINK_FOLLOW,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Give the complete staging file its real name, linking from the still-open
+/// descriptor where the platform allows so a path swap cannot substitute it.
+fn publish(
+    file: &File,
+    staging: &Path,
+    anchor: Option<&Path>,
+    path: &Path,
+    replace: bool,
+) -> Result<(), CliError> {
+    #[cfg(target_os = "linux")]
+    if Path::new("/proc/self/fd").is_dir() && anchor.is_some() {
+        if !replace {
+            return match link_open_file(file, path) {
+                Ok(()) => remove_staging_after_publish(staging, anchor, path),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(exists(path)),
+                Err(e) => Err(CliError::failed(format!(
+                    "{}: cannot publish without replacing, which needs a hard link: {e}; \
+                     --replace publishes by rename instead",
+                    path.display()
+                ))),
+            };
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let stem: String = path
+            .file_name()
+            .map(|n| n.to_string_lossy().chars().take(80).collect())
+            .unwrap_or_default();
+        for _ in 0..1000u32 {
+            let temporary = parent.join(format!(".{stem}.{}.publish", fresh_suffix()));
+            match link_open_file(file, &temporary) {
+                Ok(()) => {
+                    if let Err(e) = fs::rename(&temporary, path) {
+                        let _ = fs::remove_file(&temporary);
+                        return Err(CliError::failed(format!("replace {}: {e}", path.display())));
+                    }
+                    return remove_staging_after_publish(staging, anchor, path);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(CliError::failed(format!("replace {}: {e}", path.display()))),
+            }
+        }
+        return Err(CliError::failed(format!(
+            "{}: no free staging name beside it",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file
+            .metadata()
+            .map_err(|e| CliError::failed(format!("inspect staging file: {e}")))?;
+        let placed = fs::symlink_metadata(staging)
+            .map_err(|e| CliError::failed(format!("inspect staging {}: {e}", staging.display())))?;
+        if opened.dev() != placed.dev() || opened.ino() != placed.ino() {
+            return Err(CliError::failed(format!(
+                "staging {} changed before publication",
+                staging.display()
+            )));
+        }
+    }
     if replace {
         return fs::rename(staging, path)
             .map_err(|e| CliError::failed(format!("replace {}: {e}", path.display())));
     }
     match fs::hard_link(staging, path) {
-        Ok(()) => fs::remove_file(staging).map_err(|e| {
-            CliError::failed(format!(
-                "{} is published, but its staging name {} could not be removed: {e}",
-                path.display(),
-                staging.display()
-            ))
-        }),
+        Ok(()) => remove_staging_after_publish(staging, anchor, path),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(exists(path)),
         Err(e) => Err(CliError::failed(format!(
             "{}: cannot publish without replacing, which needs a hard link: {e}; \
@@ -648,6 +874,27 @@ fn publish(staging: &Path, path: &Path, replace: bool) -> Result<(), CliError> {
             path.display()
         ))),
     }
+}
+
+fn remove_staging_after_publish(
+    staging: &Path,
+    anchor: Option<&Path>,
+    path: &Path,
+) -> Result<(), CliError> {
+    for temporary in std::iter::once(staging).chain(anchor) {
+        match fs::remove_file(temporary) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(CliError::failed(format!(
+                    "{} is published, but its staging name {} could not be removed: {e}",
+                    path.display(),
+                    temporary.display()
+                )))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Make the new name durable: on Unix a rename or link is only on disk

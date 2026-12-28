@@ -417,8 +417,8 @@ fn publish_link(
         create(local).map_err(failed)?;
     } else {
         let mut staging = None;
-        for n in 0..1000u32 {
-            let candidate = parent.join(format!(".core-link-{}-{n}.partial", std::process::id()));
+        for _ in 0..1000u32 {
+            let candidate = parent.join(format!(".core-link-{}.partial", fresh_suffix()));
             match create(&candidate) {
                 Ok(()) => {
                     staging = Some(candidate);
@@ -518,8 +518,8 @@ impl NameProbe {
             builder.mode(0o700);
             builder
         };
-        for n in 0..1000u32 {
-            let dir = parent.join(format!(".core-name-probe-{}-{n}", std::process::id()));
+        for _ in 0..1000u32 {
+            let dir = parent.join(format!(".core-name-probe-{}", fresh_suffix()));
             match builder.create(&dir) {
                 Ok(()) => return Ok(Self(Some(dir))),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,

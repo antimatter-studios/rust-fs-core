@@ -377,6 +377,18 @@ pub unsafe extern "C" fn fs_core_device_read_at(
         set_last_error("fs_core_device_read_at: buf is null");
         return FsCoreErrorCode::NullArg;
     }
+    if len > isize::MAX as usize {
+        set_last_error(format!(
+            "fs_core_device_read_at: length {len} exceeds isize::MAX"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
+    }
+    if offset.checked_add(len as u64).is_none() {
+        set_last_error(format!(
+            "fs_core_device_read_at: offset {offset} plus length {len} overflows u64"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
+    }
     ffi_guard(|| {
         let slice_buf = unsafe { slice::from_raw_parts_mut(buf, len) };
         unsafe { (*handle).inner.read_at(offset, slice_buf) }
@@ -400,6 +412,18 @@ pub unsafe extern "C" fn fs_core_device_write_at(
     if buf.is_null() {
         set_last_error("fs_core_device_write_at: buf is null");
         return FsCoreErrorCode::NullArg;
+    }
+    if len > isize::MAX as usize {
+        set_last_error(format!(
+            "fs_core_device_write_at: length {len} exceeds isize::MAX"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
+    }
+    if offset.checked_add(len as u64).is_none() {
+        set_last_error(format!(
+            "fs_core_device_write_at: offset {offset} plus length {len} overflows u64"
+        ));
+        return FsCoreErrorCode::OutOfBounds;
     }
     ffi_guard(|| {
         let slice_buf = unsafe { slice::from_raw_parts(buf, len) };
