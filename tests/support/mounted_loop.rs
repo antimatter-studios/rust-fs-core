@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -613,6 +613,46 @@ pub fn zfs_module_with_no_pool() {
         pools.stdout.is_empty(),
         "this Linux mount oracle requires a host with no imported ZFS pool: {pools:?}"
     );
+}
+
+/// A refusing `zpool` installed at the trusted absolute location the probe
+/// resolves, inside the calling case's private mount namespace. Dropping it
+/// restores the real tool before the case exports or destroys its pool.
+pub struct RefusingZpool {
+    target: PathBuf,
+}
+impl Drop for RefusingZpool {
+    fn drop(&mut self) {
+        run("umount", &[self.target.as_os_str()]);
+    }
+}
+
+/// Arranges a `zpool` that refuses as the real one does when `/dev/zfs` is not
+/// open to this user. The probe resolves `zpool` from fixed absolute locations,
+/// not `PATH`, so the fixture shadows the trusted path in the namespace alone.
+pub fn refusing_zpool(root: &Path) -> RefusingZpool {
+    let target = [
+        "/usr/sbin/zpool",
+        "/sbin/zpool",
+        "/usr/bin/zpool",
+        "/bin/zpool",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|candidate| fs::metadata(candidate).is_ok_and(|m| m.is_file()))
+    .expect("the ZFS guest oracle requires a real zpool in a trusted location");
+    let fake = root.join("refusing-zpool");
+    fs::write(
+        &fake,
+        "#!/bin/sh\necho 'Permission denied the ZFS utilities must be run as root.' >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    run(
+        "mount",
+        &["--bind".as_ref(), fake.as_os_str(), target.as_os_str()],
+    );
+    RefusingZpool { target }
 }
 
 /// An imported pool is the kernel's, not the namespace's, so a killed case

@@ -790,24 +790,6 @@ fn zfs_pool_members_refuse_import_and_unrelated_devices_stay_usable() {
     }
 }
 
-/// A `PATH` whose `zpool` answers as the real one does when `/dev/zfs` is not
-/// open to this user. Everything else the probe reads is the real kernel's.
-#[cfg(target_os = "linux")]
-fn path_with_refusing_zpool(root: &Path) -> std::ffi::OsString {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = root.join("bin");
-    fs::create_dir(&bin).unwrap();
-    let zpool = bin.join("zpool");
-    fs::write(
-        &zpool,
-        "#!/bin/sh\necho 'Permission denied the ZFS utilities must be run as root.' >&2\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&zpool, fs::Permissions::from_mode(0o755)).unwrap();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited))).unwrap()
-}
-
 #[cfg(target_os = "linux")]
 const KSTAT_ZFS: &str = "/proc/spl/kstat/zfs";
 
@@ -830,13 +812,22 @@ fn a_refusing_zpool_does_not_refuse_a_transfer_when_no_pool_is_imported() {
         drop(ImageLock::for_import(Path::new(&image)).unwrap());
         return;
     }
-    let dir = Scratch::new("zpool-refused-no-pool");
-    mounted_loop::zfs_module_with_no_pool();
+    if mounted_loop::outside() {
+        mounted_loop::zfs_module_with_no_pool();
+    }
+    let Some(host) = mounted_loop::enter(
+        "a_refusing_zpool_does_not_refuse_a_transfer_when_no_pool_is_imported",
+        &[],
+    ) else {
+        return;
+    };
+    let dir = Scratch::of(&host);
+    fs::write(dir.image(), b"image bytes").unwrap();
+    let _refusing = mounted_loop::refusing_zpool(&dir.root);
     let output = child(
         "a_refusing_zpool_does_not_refuse_a_transfer_when_no_pool_is_imported",
         &dir.image(),
     )
-    .env("PATH", path_with_refusing_zpool(&dir.root))
     .output()
     .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -859,7 +850,7 @@ fn a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported() {
     let mut pool = mounted_loop::Zfs::new(&mut host);
     let unrelated_image = dir.root.join("unrelated");
     let unrelated = mounted_loop::Loop::unrelated(&mut host);
-    let path = path_with_refusing_zpool(&dir.root);
+    let refusing = mounted_loop::refusing_zpool(&dir.root);
     // Without the vdev list, nothing shows which images are outside the pool.
     for image in images
         .iter()
@@ -873,7 +864,6 @@ fn a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported() {
             "host_mounted_images_and_devices_refuse_import_with_input_unread",
             image,
         )
-        .env("PATH", &path)
         .stdin(Stdio::from(input.try_clone().unwrap()))
         .output()
         .unwrap();
@@ -885,6 +875,7 @@ fn a_refusing_zpool_still_refuses_every_transfer_while_a_pool_is_imported() {
         );
         assert_eq!(input.stream_position().unwrap(), 0, "producer was drained");
     }
+    drop(refusing);
     // What this process can read, as the user it runs as, is what tells an
     // imported pool from none: a kernel fact, with no ZFS tool involved.
     assert!(Path::new(KSTAT_ZFS).join("arcstats").is_file());
