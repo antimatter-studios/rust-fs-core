@@ -55,3 +55,36 @@ fn corruption_after_sync_is_refused_before_publication() {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), usize::from(replace));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn verification_and_publication_use_the_open_staging_handle_not_a_reopened_path() {
+    for replace in [false, true] {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-fs-core-swap-{}-{replace}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("out");
+        if replace {
+            fs::write(&dest, b"old").unwrap();
+        }
+        let copied = export_to_file(&mut Source, &dest, replace, true, |file, staging| {
+            file.sync_all()?;
+            let other = staging.with_extension("swapped");
+            fs::write(&other, b"xyz")?;
+            fs::rename(&other, staging)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copied.bytes, 3);
+        assert_eq!(fs::read(&dest).unwrap(), b"abc");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "only the published destination remains"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

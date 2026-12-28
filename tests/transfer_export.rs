@@ -520,3 +520,80 @@ fn an_unverified_export_never_claims_verification() {
         Some(&Json::from(false))
     );
 }
+
+// ---------------------------------------------------------------------------
+// Destination privacy and unpredicted staging names
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn replace_preserves_destination_mode_and_stages_privately() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::{Arc, Mutex};
+
+    struct Observed {
+        inner: Source,
+        dir: PathBuf,
+        seen: Arc<Mutex<Option<u32>>>,
+    }
+    impl FileSource for Observed {
+        fn size(&self) -> u64 {
+            self.inner.size()
+        }
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, CliError> {
+            if self.seen.lock().unwrap().is_none() {
+                for entry in std::fs::read_dir(&self.dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().ends_with(".partial"))
+                    {
+                        let mode = std::fs::metadata(&path).unwrap().mode() & 0o777;
+                        *self.seen.lock().unwrap() = Some(mode);
+                    }
+                }
+            }
+            self.inner.read_at(offset, buf)
+        }
+    }
+
+    let dir = scratch("replace-mode");
+    let dest = dir.join("out");
+    std::fs::write(&dest, b"old").unwrap();
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let seen = Arc::new(Mutex::new(None));
+    let mut source = Observed {
+        inner: Source::new(b"new".to_vec()),
+        dir: dir.clone(),
+        seen: Arc::clone(&seen),
+    };
+    let copied = transfer::export_file(&mut source, file(&dest, true)).unwrap();
+    assert!(copied.replaced);
+    assert_eq!(
+        std::fs::metadata(&dest).unwrap().mode() & 0o777,
+        0o600,
+        "the replaced destination kept private permissions"
+    );
+    let staging = seen.lock().unwrap().expect("staging file was observed");
+    assert_eq!(
+        staging & 0o077,
+        0,
+        "the staging file was readable by group or others: {staging:o}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn staging_names_are_not_predictable_from_pid_and_counter() {
+    let dir = scratch("squat-staging");
+    let dest = dir.join("out");
+    let pid = std::process::id();
+    for n in 0..1000u32 {
+        std::fs::write(dir.join(format!(".out.{pid}-{n}.partial")), b"taken").unwrap();
+    }
+    let data = pattern(10);
+    let copied = transfer::export_file(&mut Source::new(data.clone()), file(&dest, false)).unwrap();
+    assert_eq!(copied.bytes, data.len() as u64);
+    crate::bounded::assert_holds(&dest, &data);
+    std::fs::remove_dir_all(dir).unwrap();
+}
