@@ -657,7 +657,7 @@ extern "C" {
 
 #[allow(clippy::too_many_arguments)]
 fn apply_destination_metadata(
-    file: &File,
+    _file: &File,
     staging: &Path,
     path: &Path,
     existing: Option<&fs::Metadata>,
@@ -669,14 +669,15 @@ fn apply_destination_metadata(
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let mode = existing.map_or(0o600, |meta| meta.mode() & 0o7777);
-        file.set_permissions(fs::Permissions::from_mode(mode))
+        _file
+            .set_permissions(fs::Permissions::from_mode(mode))
             .map_err(|e| {
                 CliError::failed(format!("set permissions for {}: {e}", path.display()))
             })?;
         if let Some(meta) = existing {
             // Best effort: an unprivileged process may not be able to give
             // the file an owner it does not control.
-            let _ = unsafe { fchown(file.as_raw_fd(), meta.uid(), meta.gid()) };
+            let _ = unsafe { fchown(_file.as_raw_fd(), meta.uid(), meta.gid()) };
         }
     }
     #[cfg(target_os = "linux")]
@@ -800,7 +801,7 @@ fn link_open_file(file: &File, destination: &Path) -> io::Result<()> {
 /// Give the complete staging file its real name, linking from the still-open
 /// descriptor where the platform allows so a path swap cannot substitute it.
 fn publish(
-    file: &File,
+    _file: &File,
     staging: &Path,
     anchor: Option<&Path>,
     path: &Path,
@@ -809,7 +810,7 @@ fn publish(
     #[cfg(target_os = "linux")]
     if Path::new("/proc/self/fd").is_dir() && anchor.is_some() {
         if !replace {
-            return match link_open_file(file, path) {
+            return match link_open_file(_file, path) {
                 Ok(()) => remove_staging_after_publish(staging, anchor, path),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(exists(path)),
                 Err(e) => Err(CliError::failed(format!(
@@ -829,7 +830,7 @@ fn publish(
             .unwrap_or_default();
         for _ in 0..1000u32 {
             let temporary = parent.join(format!(".{stem}.{}.publish", fresh_suffix()));
-            match link_open_file(file, &temporary) {
+            match link_open_file(_file, &temporary) {
                 Ok(()) => {
                     if let Err(e) = fs::rename(&temporary, path) {
                         let _ = fs::remove_file(&temporary);
@@ -849,7 +850,7 @@ fn publish(
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let opened = file
+        let opened = _file
             .metadata()
             .map_err(|e| CliError::failed(format!("inspect staging file: {e}")))?;
         let placed = fs::symlink_metadata(staging)
