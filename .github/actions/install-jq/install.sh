@@ -165,8 +165,8 @@ kept_is_good() {
     version="$(cat "$kept/version")"
     ask_release "$version"
     if [ -n "$unanswered" ]; then
-        echo "::warning::nothing outside the cache vouches for the kept copy of jq $version:" \
-            "no host that publishes its SHA-256 answers" >&2
+        refuse "nothing outside the cache vouches for jq $version: no host that publishes its SHA-256 answers"
+        return 1
     elif [ -z "$published" ]; then
         refuse "jq $version could not be shown to publish a SHA-256 for $asset"
         return 1
