@@ -39,8 +39,8 @@ description: >-
 # gives no SHA-256.
 #
 # When neither host answers, nothing outside the cache can tell a good copy
-# from a replaced one. The copy is then installed on the kept SHA-256 alone,
-# and a warning of its own says so.
+# from a replaced one, so the copy is refused and the download is tried again
+# after its waits; the job fails unless one of them recovers.
 #
 # WHO CAN READ A COPY. One saved by a pull request or a merge queue branch is
 # readable from that branch alone; one saved by the default branch is readable

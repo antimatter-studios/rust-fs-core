@@ -342,8 +342,9 @@ the Windows CLI jobs whose runners need it downloaded:
 The download is checked against its release's `sha256sum.txt` and kept in
 `actions/cache`. When the release storage is down, the kept copy is checked
 against the digest the releases API publishes and installed with a warning. If
-the API is down as well, a second warning says that nothing outside the cache
-vouches for the copy. A repository whose runs on `main` do not
+the API is down as well, nothing outside the cache vouches for the copy, so it
+is refused and the download is retried until it recovers or the job fails. A
+repository whose runs on `main` do not
 install jq calls `.github/workflows/keep-jq.yml` on a schedule, because a copy
 saved on another branch is readable from that branch alone.
 

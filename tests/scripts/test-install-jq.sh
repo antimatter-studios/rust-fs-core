@@ -16,7 +16,7 @@
 #   - a download that fails its checksum fails the job, kept copy or not;
 #   - a kept copy that fails the SHA-256 kept with it is never installed;
 #   - nor is one its release does not vouch for, whatever is kept with it;
-#   - when nothing outside the cache answers, the warning says so (#669);
+#   - when nothing outside the cache answers, the kept copy is refused (#669);
 #   - an outage with no usable copy waits, and then fails;
 #   - a cache service that is down as well does not cut that wait short (#668);
 #   - keep-jq.yml lets a consumer keep a copy on its default branch.
@@ -276,8 +276,9 @@ want(j.outputs["version"] == f"jq-{OLDER}" and OLDER in j.summary, "storage down
 want(j.saved == [] and list(j.workspace.iterdir()) == [], "storage down: saves nothing and leaves nothing")
 
 j = Job(kept(OLDER)).run("github", "api", "storage")
-want(j.ok and j.says == f"jq-{OLDER}" and j.slept == 0, "all down: the kept copy is installed when the newest cannot be named")
-want(j.warned(OLDER, "named"), "all down: warns that the newest could not be named")
+want(not j.ok and j.says == "" and "refused" in j.out,
+     "all down: the kept copy is refused when the newest cannot be named")
+want(j.slept == 360 and j.saved == [], "all down: it waits for a host before failing, and saves nothing")
 
 j = Job(kept(OLDER)).run("sha256sum.txt")
 want(j.ok and j.says == f"jq-{OLDER}", "checksums down: a download that cannot be verified is not installed")
@@ -328,6 +329,9 @@ def substituted(version=OLDER):
 j = Job(substituted()).run("storage")
 want(not j.ok and j.says == "" and "refused" in j.out,
      "kept copy and its kept SHA-256 both replaced: refused, and the job fails")
+j = Job(substituted()).run("github", "api", "storage")
+want(not j.ok and j.says == "" and "refused" in j.out,
+     "kept copy and its kept SHA-256 both replaced, every host down: refused, and the job fails")
 j = Job(substituted(NEWEST)).run(WINDOWS, "api")
 want(not j.ok and j.says == "" and "refused" in j.out,
      "both replaced, API down: refused by the release's own sha256sum.txt")
@@ -338,11 +342,11 @@ j = Job(kept("1.7.1")).run("storage")
 want(not j.ok and j.says == "" and "refused" in j.out,
      "a kept copy whose release publishes no digest is refused")
 j = Job(kept(OLDER)).run("storage")
-want(j.ok and j.says == f"jq-{OLDER}" and not j.warned("nothing outside the cache"),
+want(j.ok and j.says == f"jq-{OLDER}" and not j.warned("outside the cache"),
      "a kept copy its release vouches for is installed, without a warning that it is unverified")
 j = Job(kept(OLDER)).run("github", "api", "storage")
-want(j.ok and j.warned(OLDER, "nothing outside the cache"),
-     "all down: the warning says that nothing outside the cache vouches for the copy")
+want(not j.ok and j.warned(OLDER, "refused", "outside the cache"),
+     "all down: nothing outside the cache vouches for the copy, so it is refused")
 
 j = Job().run("storage")
 want(not j.ok and j.says == "" and "::error::" in j.out, "nothing kept: an outage fails the job")
