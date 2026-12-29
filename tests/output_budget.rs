@@ -635,6 +635,7 @@ fn local_tasks_and_automation_use_budgeted_tiers_and_keep_the_logs() {
     let chores = std::fs::read_to_string(repo().join("chores.yml")).unwrap();
     let ci = std::fs::read_to_string(repo().join(".github/workflows/ci.yml")).unwrap();
     let release = std::fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
+    let fuzz = std::fs::read_to_string(repo().join(".github/workflows/fuzz.yml")).unwrap();
 
     for expected in [
         "scripts/tier.sh \"test (debug)\" debug 700 35000 -- cargo test --locked --all-targets",
@@ -646,11 +647,28 @@ fn local_tasks_and_automation_use_budgeted_tiers_and_keep_the_logs() {
             "the configured tier is missing: {expected}"
         );
     }
-    // The test checks that the logs are kept, not a particular release of
-    // upload-artifact. v7 is the current Node.js 24 major (#672, #687), and
-    // scripts/check-actions-node24.sh refuses any action older than that.
-    assert!(ci.matches("actions/upload-artifact@v7").count() >= 2);
-    assert!(release.contains("actions/upload-artifact@v7"));
+    // The test checks that the logs are kept through the one upload action
+    // that waits for the artifact service, rather than calling
+    // actions/upload-artifact directly (#680, #687).
+    assert!(
+        ci.matches("uses: ./.github/actions/upload-artifact")
+            .count()
+            >= 2
+    );
+    assert!(release.contains("uses: ./.github/actions/upload-artifact"));
+    assert!(fuzz.contains("uses: ./.github/actions/upload-artifact"));
+    for (name, text) in [
+        ("ci.yml", &ci),
+        ("release.yml", &release),
+        ("fuzz.yml", &fuzz),
+    ] {
+        assert!(
+            !text.lines().any(|line| line
+                .trim_start()
+                .starts_with("uses: actions/upload-artifact@")),
+            "{name} uploads directly with actions/upload-artifact, not core's action"
+        );
+    }
 }
 
 #[test]

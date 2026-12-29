@@ -345,7 +345,7 @@ jobs:
       # real one (#306).
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -428,7 +428,7 @@ jobs:
           done
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -531,7 +531,7 @@ jobs:
         run: tar --sparse -czf "$RUNNER_TEMP/fixtures.tar.gz" test-disks/*.img
       - name: Keep the fixtures for the jobs that read them
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: fixtures
           path: ${{ runner.temp }}/fixtures.tar.gz
@@ -540,7 +540,7 @@ jobs:
           retention-days: 7
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -715,7 +715,7 @@ jobs:
           bash ../rust-fs-core/scripts/tier.sh third third "$lines" "$bytes" -- bash -c "$COMMAND"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -834,7 +834,7 @@ jobs:
         if: >-
           always() && (steps.tier.outcome != 'skipped' ||
           steps.smoke.outcome != 'skipped')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -951,7 +951,7 @@ jobs:
         run: bash -c "$COMMAND"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -1060,7 +1060,7 @@ jobs:
           bash ../rust-fs-core/scripts/tier.sh test:cli cli "$lines" "$bytes" -- bash -c "$COMMAND"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -1164,7 +1164,7 @@ jobs:
           done
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log

@@ -219,7 +219,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: cli-darwin-arm64
           path: ${{ steps.pack.outputs.tarball }}
@@ -313,7 +313,7 @@ jobs:
           bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
 
       - name: keep the notes for the attach job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: release-notes
           path: notes/release-notes.md
@@ -366,7 +366,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: cli-linux-x86_64
           path: ${{ steps.pack.outputs.tarball }}
@@ -505,7 +505,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: cli-linux-arm64
           path: ${{ steps.pack.outputs.tarball }}
@@ -646,7 +646,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: cli-windows-x86_64
           path: ${{ steps.pack.outputs.tarball }}
@@ -787,7 +787,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@ca57a1d48d6fe77196df414dce19acaaf9739d66 # main after v0.8.0 (#673)
         with:
           name: cli-windows-arm64
           path: ${{ steps.pack.outputs.tarball }}

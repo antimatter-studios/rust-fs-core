@@ -187,9 +187,37 @@ check("the wait is a JavaScript action: a `run:` step is not given ACTIONS_RESUL
 uploads = [s for s in ACTION["runs"]["steps"] if UPLOAD.match(s.get("uses", ""))]
 check("one step waits and then one uploads",
       [s is STEP for s in ACTION["runs"]["steps"]] == [True, False] and len(uploads) == 1, ACTION["runs"]["steps"])
-released = set(re.findall(r"actions/upload-artifact@([0-9a-f]{40})", (REPO / ".github/workflows/release-cli.yml").read_text()))
-check("the upload is the one release-cli.yml pins",
-      len(uploads) == 1 and released == {UPLOAD.match(uploads[0]["uses"])[1]}, f"{released} {uploads}")
+workflow_uploads = {}
+for path in sorted((REPO / ".github/workflows").glob("*.yml")):
+    doc = yaml.safe_load(path.read_text()) or {}
+    refs = []
+    for job_name, job_doc in (doc.get("jobs") or {}).items():
+        for step_doc in job_doc.get("steps") or []:
+            use = step_doc.get("uses", "")
+            if "upload-artifact" in use:
+                refs.append((job_name, use, step_doc))
+    if refs:
+        workflow_uploads[path.name] = refs
+
+CORE_UPLOAD = re.compile(r"antimatter-studios/rust-fs-core/\.github/actions/upload-artifact@[0-9a-f]{40}")
+LOCAL_UPLOAD = "./.github/actions/upload-artifact"
+every = [(name, job_name, use, step_doc)
+         for name, refs in workflow_uploads.items()
+         for job_name, use, step_doc in refs]
+check("every workflow uploads through core's action, not actions/upload-artifact directly",
+      every and all(use == LOCAL_UPLOAD or CORE_UPLOAD.fullmatch(use) for _, _, use, _ in every)
+      and {"ci.yml", "fuzz.yml", "release.yml", "driver-job.yml", "release-cli.yml"} <= set(workflow_uploads),
+      f"{workflow_uploads.keys()}")
+for core_wf in ("ci.yml", "fuzz.yml", "release.yml"):
+    refs = workflow_uploads.get(core_wf, [])
+    check(f"{core_wf} calls this repository's local upload action",
+          refs and all(use == LOCAL_UPLOAD for _, use, _ in refs), refs)
+for shared_wf in ("driver-job.yml", "release-cli.yml"):
+    refs = workflow_uploads.get(shared_wf, [])
+    check(f"{shared_wf} calls the published upload action pinned to a full commit",
+          refs and all(CORE_UPLOAD.fullmatch(use) for _, use, _ in refs), refs)
+check("no workflow upload step uses continue-on-error",
+      not any("continue-on-error" in step_doc for _, _, _, step_doc in every), every)
 check("the upload runs whatever became of the wait", uploads and uploads[0].get("if") == "always()", uploads)
 check("no step uses continue-on-error",
       not any("continue-on-error" in s for s in ACTION["runs"]["steps"]), ACTION["runs"]["steps"])

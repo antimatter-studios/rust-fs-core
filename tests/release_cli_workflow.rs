@@ -35,6 +35,10 @@ const WORKFLOW: &str = ".github/workflows/release-cli.yml";
 /// The action that signs the attestation, up to its `@`.
 const ATTEST: &str = "actions/attest-build-provenance@";
 
+/// The shared upload action, up to its `@`: it waits for the artifact service
+/// before uploading once (#680).
+const UPLOAD: &str = "antimatter-studios/rust-fs-core/.github/actions/upload-artifact@";
+
 /// How the packaging step runs core's script: in place, from the sibling
 /// checkout the workflow clones beside the caller. No caller keeps a copy,
 /// and none keeps the scripts/core.sh shim either (#212).
@@ -295,6 +299,11 @@ fn gaps(yaml: &str) -> Vec<String> {
                     ));
                 }
             }
+            if u.starts_with("actions/upload-artifact@") {
+                gaps.push(format!(
+                    "job {name} uploads directly through actions/upload-artifact, not core's {UPLOAD}<sha>"
+                ));
+            }
             if commands(step)
                 .iter()
                 .any(|c| c.contains("scripts/package-cli.sh") && !c.contains(PACKAGE))
@@ -410,7 +419,7 @@ fn gaps(yaml: &str) -> Vec<String> {
         }
         if !pack_steps[packs_at + 1..]
             .iter()
-            .any(|s| uses(s).starts_with("actions/upload-artifact@"))
+            .any(|s| uses(s).starts_with(UPLOAD))
         {
             gaps.push(format!(
                 "job {pack} does not hand its tarball on as an artifact"
@@ -546,7 +555,7 @@ fn the_reader_discriminates() {
       - env:
           LABEL: @L@
         run: bash ../rust-fs-core/scripts/package-cli.sh 1 "$LABEL"
-      - uses: actions/upload-artifact@SHA # v4
+      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact@SHA
 "#
         .replace("@L@", label)
         .replace("@C@", class)
@@ -620,8 +629,21 @@ jobs:
     );
     // Pinned to a tag.
     expect(
-        good.replacen(&format!("upload-artifact@{sha}"), "upload-artifact@v4", 1),
+        good.replacen(
+            &format!("upload-artifact@{sha}"),
+            "upload-artifact@v0.8.0",
+            1,
+        ),
         "pin a full commit SHA",
+    );
+    // Uploaded directly, not through the action that waits for the service.
+    expect(
+        good.replacen(
+            &format!("{UPLOAD}{sha}"),
+            &format!("actions/upload-artifact@{sha}"),
+            1,
+        ),
+        "uploads directly through actions/upload-artifact",
     );
     // An input spliced into a script.
     expect(
@@ -649,8 +671,8 @@ jobs:
     );
     expect(
         good.replace(
-            "      - uses: actions/upload-artifact",
-            "      - run: scripts/package-cli.sh 1 l\n      - uses: actions/upload-artifact",
+            "      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact",
+            "      - run: scripts/package-cli.sh 1 l\n      - uses: antimatter-studios/rust-fs-core/.github/actions/upload-artifact",
         ),
         "runs a local scripts/package-cli.sh",
     );
@@ -694,10 +716,7 @@ jobs:
         "packages before any `cargo build --release --locked`",
     );
     expect(
-        good.replace(
-            &format!("      - uses: actions/upload-artifact@{sha} # v4\n"),
-            "",
-        ),
+        good.replace(&format!("      - uses: {UPLOAD}{sha}\n"), ""),
         "does not hand its tarball on",
     );
     // Attaching without waiting for the legs.
@@ -898,7 +917,7 @@ fn tag_version_gaps(yaml: &str) -> Vec<String> {
         // before the fragment step fails on a missing file when the tag is
         // the version, and no asset (including linux-arm64) attaches.
         let uploads_notes = |step: &Yaml| {
-            uses(step).starts_with("actions/upload-artifact@")
+            uses(step).starts_with(UPLOAD)
                 && step
                     .as_mapping_get("with")
                     .and_then(|w| w.as_mapping_get("name"))
