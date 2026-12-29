@@ -108,7 +108,7 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-darwin-arm64-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # release-notes.sh compares the tagged commit with its parent.
@@ -219,7 +219,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-darwin-arm64
           path: ${{ steps.pack.outputs.tarball }}
@@ -247,7 +247,7 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-linux-x86_64-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # release-notes.sh compares the tagged commit with its parent.
@@ -313,7 +313,7 @@ jobs:
           bash ../rust-fs-core/scripts/release-notes.sh "$GITHUB_REF_NAME" > notes/release-notes.md
 
       - name: keep the notes for the attach job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: notes/release-notes.md
@@ -366,7 +366,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-linux-x86_64
           path: ${{ steps.pack.outputs.tarball }}
@@ -394,7 +394,7 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-linux-arm64-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # release-notes.sh compares the tagged commit with its parent.
@@ -505,7 +505,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-linux-arm64
           path: ${{ steps.pack.outputs.tarball }}
@@ -535,7 +535,7 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-windows-x86_64-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # release-notes.sh compares the tagged commit with its parent.
@@ -646,7 +646,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-windows-x86_64
           path: ${{ steps.pack.outputs.tarball }}
@@ -676,7 +676,7 @@ jobs:
       contents: read
     runs-on: ${{ needs.package-windows-arm64-gate.outputs.runner }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # release-notes.sh compares the tagged commit with its parent.
@@ -787,7 +787,7 @@ jobs:
       # AN ARTIFACT, NOT THE RELEASE: a leg that published its own asset
       # would do so whether or not the other leg later failed.
       - name: keep the tarball for the attach job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-windows-arm64
           path: ${{ steps.pack.outputs.tarball }}
@@ -836,14 +836,14 @@ jobs:
       attestations: write
     steps:
       - name: collect every leg's tarball
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cli-*
           path: dist
           merge-multiple: true
 
       - name: the release notes the package job read from the CHANGELOG
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
           path: notes
