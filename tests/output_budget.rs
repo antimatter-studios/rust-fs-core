@@ -646,8 +646,11 @@ fn local_tasks_and_automation_use_budgeted_tiers_and_keep_the_logs() {
             "the configured tier is missing: {expected}"
         );
     }
-    assert!(ci.matches("actions/upload-artifact@v4").count() >= 2);
-    assert!(release.contains("actions/upload-artifact@v4"));
+    // The test checks that the logs are kept, not a particular release of
+    // upload-artifact. v7 is the current Node.js 24 major (#672, #687), and
+    // scripts/check-actions-node24.sh refuses any action older than that.
+    assert!(ci.matches("actions/upload-artifact@v7").count() >= 2);
+    assert!(release.contains("actions/upload-artifact@v7"));
 }
 
 #[test]

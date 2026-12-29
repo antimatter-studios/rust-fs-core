@@ -276,7 +276,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -322,7 +322,7 @@ jobs:
           toolchain: ${{ steps.pin.outputs.toolchain }}
           components: rustfmt, clippy
       - name: Cache cargo's downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -345,7 +345,7 @@ jobs:
       # real one (#306).
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -366,7 +366,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -410,7 +410,7 @@ jobs:
           toolchain: ${{ steps.pin.outputs.toolchain }}
           components: rustfmt, clippy
       - name: Cache cargo's downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -428,7 +428,7 @@ jobs:
           done
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -457,7 +457,7 @@ jobs:
     env:
       FLTH_ENGINE: qemu
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -500,7 +500,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.toolchain }}
       - name: Cache cargo's downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -531,7 +531,7 @@ jobs:
         run: tar --sparse -czf "$RUNNER_TEMP/fixtures.tar.gz" test-disks/*.img
       - name: Keep the fixtures for the jobs that read them
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fixtures
           path: ${{ runner.temp }}/fixtures.tar.gz
@@ -540,7 +540,7 @@ jobs:
           retention-days: 7
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -573,7 +573,7 @@ jobs:
     env:
       FLTH_ENGINE: qemu
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -656,7 +656,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.toolchain }}
       - name: Cache cargo's downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -669,7 +669,7 @@ jobs:
       # the tiers below make what they read.
       - name: The fixtures the fixtures job made
         if: inputs.fixtures
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fixtures
           path: ${{ runner.temp }}
@@ -715,7 +715,7 @@ jobs:
           bash ../rust-fs-core/scripts/tier.sh third third "$lines" "$bytes" -- bash -c "$COMMAND"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -772,7 +772,7 @@ jobs:
     env:
       FLTH_ENGINE: qemu
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -834,7 +834,7 @@ jobs:
         if: >-
           always() && (steps.tier.outcome != 'skipped' ||
           steps.smoke.outcome != 'skipped')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -859,7 +859,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -902,7 +902,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.toolchain }}
       - name: Cache cargo's downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -951,7 +951,7 @@ jobs:
         run: bash -c "$COMMAND"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -985,7 +985,7 @@ jobs:
       # here, or `ln -s` copies the file.
       MSYS: winsymlinks:nativestrict
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -1009,7 +1009,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.toolchain }}
       - name: Cache cargo's downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -1060,7 +1060,7 @@ jobs:
           bash ../rust-fs-core/scripts/tier.sh test:cli cli "$lines" "$bytes" -- bash -c "$COMMAND"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
@@ -1091,7 +1091,7 @@ jobs:
       CARGO_SEMVER_CHECKS_VERSION: "0.50.0"
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
@@ -1134,7 +1134,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.toolchain }}
       - name: Cache cargo's downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -1164,7 +1164,7 @@ jobs:
           done
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier-logs-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}
           path: tmp/logs/*.log
