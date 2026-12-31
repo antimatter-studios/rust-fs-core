@@ -6,7 +6,7 @@
 use crate::transfer_import::heap_peak;
 use fs_core::cli::transfer::{
     self, ExportRequest, LinkOptions, Output, Progress, ProgressOptions, TimeOptions, TreeCursor,
-    TreeEntry, TreeKind, TreeMetadata, TreeOptions, TreePage, TreeSource,
+    TreeEntry, TreeKind, TreeMetadata, TreeOptions, TreePage, TreeReportOptions, TreeSource,
 };
 use fs_core::cli::{CliError, Json, Outcome};
 use std::ffi::OsString;
@@ -60,6 +60,8 @@ struct Wide {
     listings: u64,
     /// Children asked about, each with how many pages were read by then.
     visited: Vec<(PathBuf, u64)>,
+    /// Whether `visited` records every symbolic-link probe.
+    record_visited: bool,
 }
 impl Wide {
     fn new(files: u64, paged: bool) -> Self {
@@ -84,6 +86,7 @@ impl Wide {
             page_reads: 0,
             listings: 0,
             visited: Vec::new(),
+            record_visited: true,
         }
     }
     fn metadata_of(kind: TreeKind, inode: u64) -> TreeMetadata {
@@ -163,7 +166,9 @@ impl TreeSource for Wide {
             // Handled on this thread before it returns.
             signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
         }
-        self.visited.push((path.into(), self.page_reads));
+        if self.record_visited {
+            self.visited.push((path.into(), self.page_reads));
+        }
         Ok(None)
     }
     fn metadata(&mut self, path: &Path) -> Result<TreeMetadata, CliError> {
@@ -683,4 +688,129 @@ fn an_export_cancelled_between_pages_reads_no_further_one() {
         pending[0].get("remaining"),
         Some(Json::Bool(true))
     ));
+}
+
+/// An on-disk JSON Lines item report matches the in-memory items, and a wide
+/// export that reports every item to disk holds a fixed amount of heap.
+#[test]
+fn a_wide_export_streams_items_to_disk_in_a_fixed_amount_of_memory() {
+    // Small equivalence: streamed lines parse to exactly the in-memory items,
+    // in the same order and with the same fields.
+    let dir = scratch("items-equivalent");
+    let items_path = dir.join("items.jsonl");
+    let mut source = Wide::new(8, true);
+    source.folders.push(3);
+    let request = ExportRequest {
+        path: OsString::new(),
+        output: Output::File(dir.join("dest")),
+        replace: false,
+    };
+    let options = TreeOptions {
+        recursive: true,
+        ..TreeOptions::default()
+    };
+    let mut lines = Vec::new();
+    let mut progress = Progress::new(&mut lines, false, ProgressOptions { progress: false });
+    let streamed = transfer::export_tree_with_items_report(
+        &request,
+        &mut source,
+        options,
+        LinkOptions::default(),
+        TimeOptions {
+            preserve_times: true,
+        },
+        TreeReportOptions {
+            items_file: Some(items_path.clone()),
+        },
+        &mut progress,
+    )
+    .unwrap();
+    assert!(streamed.report.as_ref().unwrap().get("items").is_none());
+    assert_eq!(count(&streamed, "items_count"), 9);
+    let streamed_items: Vec<String> = fs::read_to_string(&items_path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        count(&streamed, "completed")
+            + count(&streamed, "refused")
+            + count(&streamed, "skipped")
+            + count(&streamed, "failed"),
+        9
+    );
+    fs::remove_dir_all(&dir).unwrap();
+    let memory = {
+        let mut source = Wide::new(8, true);
+        source.folders.push(3);
+        let dir = scratch("items-equivalent");
+        let request = ExportRequest {
+            path: OsString::new(),
+            output: Output::File(dir.join("dest")),
+            replace: false,
+        };
+        let mut lines = Vec::new();
+        let mut progress = Progress::new(&mut lines, false, ProgressOptions { progress: false });
+        let outcome = transfer::export_tree_with_progress(
+            &request,
+            &mut source,
+            options,
+            LinkOptions::default(),
+            TimeOptions {
+                preserve_times: true,
+            },
+            &mut progress,
+        )
+        .unwrap();
+        let items: Vec<String> = items(&outcome).iter().map(Json::to_compact).collect();
+        fs::remove_dir_all(&dir).unwrap();
+        items
+    };
+    assert_eq!(streamed_items, memory);
+
+    const BOUND: usize = 256 << 10;
+    let run = |files: u64| {
+        let mut source = Wide::new(files, true);
+        source.record_visited = false;
+        let dir = scratch(&format!("items-wide-{files}"));
+        let items_path = dir.join("items.jsonl");
+        let request = ExportRequest {
+            path: OsString::new(),
+            output: Output::File(dir.join("dest")),
+            replace: false,
+        };
+        let mut lines = Vec::new();
+        let mut progress = Progress::new(&mut lines, false, ProgressOptions { progress: false });
+        let peak = heap_peak(|| {
+            let outcome = transfer::export_tree_with_items_report(
+                &request,
+                &mut source,
+                options,
+                LinkOptions::default(),
+                TimeOptions {
+                    preserve_times: true,
+                },
+                TreeReportOptions {
+                    items_file: Some(items_path.clone()),
+                },
+                &mut progress,
+            )
+            .unwrap();
+            assert!(outcome.report.as_ref().unwrap().get("items").is_none());
+            assert_eq!(count(&outcome, "items_count"), files + 1);
+        });
+        let count_lines = fs::read_to_string(&items_path).unwrap().lines().count();
+        assert_eq!(count_lines as u64, files + 1);
+        fs::remove_dir_all(&dir).unwrap();
+        peak
+    };
+    let narrow = run(1_000);
+    let wide = run(100_000);
+    assert!(wide < BOUND, "wide export held {wide} bytes, bound {BOUND}");
+    // The paged listing keeps 16 bytes per 256 entries while it checks a
+    // directory before copying it; every per-item report record is on disk.
+    assert!(
+        wide < narrow + (16 << 10),
+        "narrow export held {narrow} bytes, wide held {wide}"
+    );
 }

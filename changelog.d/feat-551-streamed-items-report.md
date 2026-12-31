@@ -1,0 +1,2 @@
+### Added
+- **A tree export can write its per-item report to disk instead of retaining every item in memory.** `TreeReportOptions`, `export_args_with_items_report` and `export_tree_with_items_report` write JSON Lines item records in the same order and with the same fields as `items`, reporting `items_file` and `items_count` in the outcome so a wide directory exports within a fixed memory budget (#551).
