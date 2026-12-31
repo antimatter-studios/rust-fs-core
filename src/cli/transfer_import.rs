@@ -32,6 +32,15 @@ pub trait FileSink {
     fn manifest_identity(&mut self, _path: &Path) -> Result<manifest::Identity, CliError> {
         Err(CliError::refused("import manifest identity unavailable"))
     }
+    /// Decide on a read-only view whether a file of `len` bytes could be
+    /// staged and published at `path`: the parent exists, the name is legal,
+    /// an existing target is a regular file, the format can hold `len`, and
+    /// `space(len)` fits. Called before `stage`, so a refusal never opens the
+    /// image for writing. The default accepts, which keeps existing sinks
+    /// unchanged. A refusal leaves the image byte-identical to before.
+    fn preflight(&mut self, _path: &Path, _len: u64, _replace: bool) -> Result<(), CliError> {
+        Ok(())
+    }
     /// Free space beside the staged file, and the space a staged file of `len`
     /// data bytes needs there: data plus the driver's metadata estimate. Called
     /// after `stage` and before any write when the input size is known, and
@@ -70,6 +79,337 @@ pub struct Space {
     pub free: u64,
     /// Bytes the staged file occupies, its data and metadata together.
     pub needed: u64,
+}
+
+/// Input of known length, held in bounded memory and read before the image
+/// opens.
+///
+/// A regular host file is used in place and checked against its captured
+/// identity. A nonseekable reader (a pipe, a socket, a terminal) is copied
+/// into an unnamed, synced host spool file in [`CHUNK`] reads; memory is one
+/// [`CHUNK`]. A read, limit, spool-write or sync failure is reported before
+/// the image is opened, so the image stays byte-identical to before.
+///
+/// The length is known to the caller and to [`import_stream_known`], which
+/// preflights the destination before staging. This is replacement semantics:
+/// `publish` swaps the whole file under the final name, leaving either the old
+/// file or the new one. For ranged writes (`--at OFFSET`) the format chooses
+/// torn in-place chunks or a transactional whole-range commit; see
+/// `docs/staged-writer.md` for the documented semantics and the mid-write
+/// device-failure table.
+pub struct StagedSource {
+    kind: SourceKind,
+}
+
+enum SourceKind {
+    File {
+        file: File,
+        len: u64,
+        identity: SourceIdentity,
+        path: Option<PathBuf>,
+    },
+    Spool {
+        file: File,
+        len: u64,
+    },
+}
+
+/// Limits for spooling a nonseekable source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpoolLimits {
+    /// Refuse before the image opens once the spool passes this many bytes.
+    /// A driver that knows the image size sets it so input bigger than the
+    /// image cannot fill the host disk. `None` leaves the length unbounded.
+    pub max_len: Option<u64>,
+    /// Spool directory. Default: the host temporary directory.
+    pub dir: Option<PathBuf>,
+}
+
+/// Maximum bytes one spool read asks from the source.
+const SPOOL_READ: usize = CHUNK;
+
+impl StagedSource {
+    /// Stdin, or its spooled form. A regular-file stdin is used in place when
+    /// the host exposes its handle; anything else is spooled.
+    pub fn from_stdin(limits: SpoolLimits) -> Result<Self, CliError> {
+        if let Some(file) = duplicate_stdin_file() {
+            if let Ok(identity) = SourceIdentity::capture(&file) {
+                let len = identity.metadata.len();
+                let mut source = Self {
+                    kind: SourceKind::File {
+                        file,
+                        len,
+                        identity,
+                        path: None,
+                    },
+                };
+                source.rewind()?;
+                return Ok(source);
+            }
+        }
+        let mut stdin = io::stdin().lock();
+        Self::spool(&mut stdin, limits)
+    }
+
+    /// A named regular host file, used in place with no spool.
+    pub fn from_path(path: &Path) -> Result<Self, CliError> {
+        let mut file = File::open(path)
+            .map_err(|error| CliError::failed(format!("open {}: {error}", path.display())))?;
+        let identity = SourceIdentity::capture(&file)
+            .map_err(|error| CliError::failed(format!("inspect {}: {error}", path.display())))?;
+        let len = identity.metadata.len();
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| CliError::failed(format!("rewind {}: {error}", path.display())))?;
+        Ok(Self {
+            kind: SourceKind::File {
+                file,
+                len,
+                identity,
+                path: Some(path.to_path_buf()),
+            },
+        })
+    }
+
+    /// Spool any reader in bounded memory. Reads are at most [`CHUNK`]; a
+    /// failure or going over `limits.max_len` leaves no spool behind and
+    /// reports before the image opens.
+    pub fn spool(mut reader: impl Read, limits: SpoolLimits) -> Result<Self, CliError> {
+        let mut file = open_spool(limits.dir.as_deref())?;
+        let mut buffer = vec![0u8; SPOOL_READ];
+        let mut len = 0u64;
+        loop {
+            let n = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    return Err(CliError::failed(format!(
+                        "input failed at byte {len}: {error}"
+                    )));
+                }
+            };
+            if n > buffer.len() {
+                return Err(CliError::failed("input returned an invalid byte count"));
+            }
+            let next = len
+                .checked_add(n as u64)
+                .ok_or_else(|| CliError::failed("input byte count overflow"))?;
+            if let Some(max_len) = limits.max_len {
+                if next > max_len {
+                    return Err(CliError::failed(format!(
+                        "input is {next} bytes, over the {max_len}-byte limit"
+                    )));
+                }
+            }
+            if buffer[..n].iter().all(|byte| *byte == 0) {
+                file.seek(SeekFrom::Start(next))
+                    .map_err(|error| CliError::failed(format!("seek spool: {error}")))?;
+            } else {
+                file.write_all(&buffer[..n])
+                    .map_err(|error| CliError::failed(format!("write spool: {error}")))?;
+            }
+            len = next;
+        }
+        file.set_len(len)
+            .map_err(|error| CliError::failed(format!("set spool length: {error}")))?;
+        file.sync_data()
+            .map_err(|error| CliError::failed(format!("sync spool: {error}")))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| CliError::failed(format!("rewind spool: {error}")))?;
+        Ok(Self {
+            kind: SourceKind::Spool { file, len },
+        })
+    }
+
+    /// Logical length of the source in bytes.
+    pub fn len(&self) -> u64 {
+        match &self.kind {
+            SourceKind::File { len, .. } | SourceKind::Spool { len, .. } => *len,
+        }
+    }
+
+    /// Whether the source is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// A reader from offset zero, checking that a host file has not changed.
+    /// Calling it again rewinds the source, so a failed import can be resumed.
+    pub fn reader(&mut self) -> Result<impl Read + '_, CliError> {
+        self.rewind()?;
+        match &mut self.kind {
+            SourceKind::File {
+                file,
+                len,
+                identity,
+                path,
+            } => Ok(StagedReader {
+                file,
+                len: *len,
+                pos: 0,
+                identity: Some(identity),
+                path: path.as_deref(),
+                checked_eof: false,
+            }),
+            SourceKind::Spool { file, len } => Ok(StagedReader {
+                file,
+                len: *len,
+                pos: 0,
+                identity: None,
+                path: None,
+                checked_eof: false,
+            }),
+        }
+    }
+
+    fn rewind(&mut self) -> Result<(), CliError> {
+        match &mut self.kind {
+            SourceKind::File {
+                file,
+                len,
+                identity,
+                path,
+            } => {
+                identity.check_staged(file, path.as_deref(), *len)?;
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|error| CliError::failed(format!("rewind source: {error}")))?;
+                Ok(())
+            }
+            SourceKind::Spool { file, .. } => file
+                .seek(SeekFrom::Start(0))
+                .map(|_| ())
+                .map_err(|error| CliError::failed(format!("rewind spool: {error}"))),
+        }
+    }
+}
+
+struct StagedReader<'a> {
+    file: &'a mut File,
+    len: u64,
+    pos: u64,
+    identity: Option<&'a SourceIdentity>,
+    path: Option<&'a Path>,
+    checked_eof: bool,
+}
+
+impl StagedReader<'_> {
+    fn check_eof(&mut self) -> io::Result<()> {
+        if self.checked_eof {
+            return Ok(());
+        }
+        if let Some(identity) = self.identity {
+            identity
+                .check_staged(self.file, self.path, self.len)
+                .map_err(|error| io::Error::other(error.message))?;
+        }
+        self.checked_eof = true;
+        Ok(())
+    }
+}
+
+impl Read for StagedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.len {
+            self.check_eof()?;
+            return Ok(0);
+        }
+        let want = usize::try_from(self.len - self.pos)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let n = self.file.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("source ended at {} of {} bytes", self.pos, self.len),
+            ));
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+fn open_spool(dir: Option<&Path>) -> Result<File, CliError> {
+    let dir = dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    for _ in 0..1000u32 {
+        let path = dir.join(format!(".rust-fs-core-spool-{}", super::fresh_suffix()));
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_DELETE: u32 = 0x4;
+            options.share_mode(FILE_SHARE_DELETE);
+        }
+        match options.open(&path) {
+            Ok(file) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    file.set_permissions(fs::Permissions::from_mode(0o600))
+                        .map_err(|error| {
+                            let _ = fs::remove_file(&path);
+                            CliError::failed(format!("set spool permissions: {error}"))
+                        })?;
+                    fs::remove_file(&path)
+                        .map_err(|error| CliError::failed(format!("remove spool name: {error}")))?;
+                    let metadata = file
+                        .metadata()
+                        .map_err(|error| CliError::failed(format!("inspect spool: {error}")))?;
+                    if metadata.nlink() != 0 {
+                        return Err(CliError::failed("spool still has a directory entry"));
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    fs::remove_file(&path)
+                        .map_err(|error| CliError::failed(format!("remove spool name: {error}")))?;
+                }
+                return Ok(file);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(CliError::failed(format!(
+                    "create spool in {}: {error}",
+                    dir.display()
+                )));
+            }
+        }
+    }
+    Err(CliError::failed(format!(
+        "create spool in {}: no free spool name",
+        dir.display()
+    )))
+}
+
+#[cfg(unix)]
+fn duplicate_stdin_file() -> Option<File> {
+    use std::os::fd::AsFd;
+    let stdin = io::stdin();
+    let fd = stdin.as_fd().try_clone_to_owned().ok()?;
+    Some(File::from(fd))
+}
+
+#[cfg(windows)]
+fn duplicate_stdin_file() -> Option<File> {
+    use std::os::windows::io::AsHandle;
+    let stdin = io::stdin();
+    let handle = stdin.as_handle().try_clone_to_owned().ok()?;
+    Some(File::from(handle))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn duplicate_stdin_file() -> Option<File> {
+    None
 }
 
 // Refuse before the first write when the staged copy cannot fit, or before the
@@ -185,6 +525,32 @@ impl SourceIdentity {
                 return Ok(false);
             }
             if let Some(path) = source.local_path() {
+                if !self.matches(&fs::metadata(path)?)? {
+                    return Ok(false);
+                }
+                #[cfg(not(unix))]
+                if self.identity != same_file::Handle::from_path(path)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })();
+        match unchanged {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(CliError::failed("source changed during copy")),
+            Err(error) => Err(CliError::failed(format!(
+                "source changed during copy: {error}"
+            ))),
+        }
+    }
+    /// Recheck a staged in-place source: its handle, and its name when it
+    /// still has one, must match the captured identity and expected length.
+    fn check_staged(&self, file: &File, path: Option<&Path>, len: u64) -> Result<(), CliError> {
+        let unchanged = (|| -> io::Result<bool> {
+            if len != self.metadata.len() || !self.matches(&file.metadata()?)? {
+                return Ok(false);
+            }
+            if let Some(path) = path {
                 if !self.matches(&fs::metadata(path)?)? {
                     return Ok(false);
                 }
@@ -368,6 +734,43 @@ struct ImportContext<'a> {
     record: Option<(&'a mut manifest::ImportLedger, manifest::Identity)>,
 }
 
+/// Import a reader of known length with replacement semantics: preflight the
+/// destination read-only, stage a private file, stream contiguous chunks,
+/// persist, optionally verify, then publish atomically. Memory is one [`CHUNK`].
+///
+/// Oversized input and a preflight refusal never call `stage`, so the image is
+/// byte-identical to before. A read, write or flush (persist) failure aborts
+/// staging and leaves the old final name untouched. A device failure mid-write
+/// therefore leaves the old file or, once publish commits, the new one, never
+/// a mixture; the staged private file may be left for recovery after a crash.
+pub fn import_stream_known<S: Read + ?Sized>(
+    source: &mut S,
+    sink: Option<&mut dyn FileSink>,
+    path: &Path,
+    replace: bool,
+    len: u64,
+) -> Result<Copied, CliError> {
+    import_stream(
+        source,
+        sink,
+        path,
+        replace,
+        ImportContext {
+            size: Some(len),
+            ..ImportContext::default()
+        },
+        |_, bytes| {
+            if bytes == len {
+                Ok(())
+            } else {
+                Err(CliError::failed(format!(
+                    "input ended at {bytes} of {len} bytes"
+                )))
+            }
+        },
+    )
+}
+
 fn import_stream<S: Read + ?Sized>(
     source: &mut S,
     sink: Option<&mut dyn FileSink>,
@@ -403,6 +806,9 @@ fn import_stream<S: Read + ?Sized>(
     let mut bytes = 0u64;
     let result = (|| {
         cancellation.check(0, 0)?;
+        if let Some(len) = size {
+            sink.preflight(path, len, replace)?;
+        }
         sink.stage(path, replace)?;
         if let Some(len) = size {
             check_space(sink, len, replace)?;

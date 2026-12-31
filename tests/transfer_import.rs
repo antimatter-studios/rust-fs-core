@@ -2,12 +2,16 @@
 #![cfg(feature = "cli")]
 
 use fs_core::cli::clap::Command;
-use fs_core::cli::transfer::{self, FileSink, ImportRequest, Input, CHUNK};
+use fs_core::cli::transfer::{
+    self, FileSink, ImportRequest, Input, SpoolLimits, StagedSource, CHUNK,
+};
 use fs_core::cli::CliError;
+use sha2::{Digest, Sha256};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::io::{self, Read, Write};
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 struct Counted;
 thread_local! {
@@ -757,4 +761,476 @@ fn verify_is_an_opt_in_import_argument() {
             .unwrap()
             .verify
     );
+}
+
+// --- #550: known-length staged streaming source and preflight -----------------
+
+const STAGED_LEN: u64 = 64 << 20;
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("core-staged-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct ScratchGuard(PathBuf);
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Bytes 0, 3*CHUNK+7 and len-1 are nonzero; every other byte is zero, so a
+/// sparse spool and sparse fixture stay sparse while still checking offsets.
+fn staged_byte(offset: u64, len: u64) -> u8 {
+    if offset == 0 {
+        0xA5
+    } else if offset == 3 * CHUNK as u64 + 7 && offset < len {
+        0x5A
+    } else if offset + 1 == len && len > 0 {
+        0x3C
+    } else {
+        0
+    }
+}
+
+struct CountingPatternReader {
+    len: u64,
+    pos: u64,
+    largest_read: usize,
+    fail_at: Option<u64>,
+}
+
+impl CountingPatternReader {
+    fn new(len: u64) -> Self {
+        Self {
+            len,
+            pos: 0,
+            largest_read: 0,
+            fail_at: None,
+        }
+    }
+    fn failing_at(len: u64, at: u64) -> Self {
+        Self {
+            fail_at: Some(at),
+            ..Self::new(len)
+        }
+    }
+}
+
+impl Read for CountingPatternReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.largest_read = self.largest_read.max(buf.len());
+        if let Some(at) = self.fail_at {
+            if self.pos >= at {
+                return Err(io::Error::other("source failed"));
+            }
+        }
+        if self.pos >= self.len {
+            return Ok(0);
+        }
+        let mut want = (self.len - self.pos).min(buf.len() as u64) as usize;
+        if let Some(at) = self.fail_at {
+            if self.pos < at && self.pos + want as u64 > at {
+                want = (at - self.pos) as usize;
+            }
+        }
+        for (i, byte) in buf[..want].iter_mut().enumerate() {
+            *byte = staged_byte(self.pos + i as u64, self.len);
+        }
+        self.pos += want as u64;
+        Ok(want)
+    }
+}
+
+fn file_sha256(path: &Path) -> [u8; 32] {
+    let mut file = File::open(path).unwrap();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut digest = Sha256::new();
+    loop {
+        let n = file.read(&mut buffer).unwrap();
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    digest.finalize().into()
+}
+
+fn sparse_fixture(path: &Path, len: u64) {
+    let mut file = File::create(path).unwrap();
+    file.set_len(len).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(b"old-image-header").unwrap();
+    file.seek(SeekFrom::Start(3 * CHUNK as u64 + 7)).unwrap();
+    file.write_all(b"OLD").unwrap();
+    file.sync_all().unwrap();
+}
+
+struct FixtureSink {
+    image: PathBuf,
+    staging: PathBuf,
+    capacity: u64,
+    staged: Option<File>,
+    written: u64,
+    calls: Vec<&'static str>,
+    fail_write_at: Option<u64>,
+    fail_persist: bool,
+}
+
+impl FixtureSink {
+    fn new(image: &Path, capacity: u64, tag: &str) -> Self {
+        Self {
+            image: image.to_path_buf(),
+            staging: image.with_extension(format!("staging-{tag}")),
+            capacity,
+            staged: None,
+            written: 0,
+            calls: Vec::new(),
+            fail_write_at: None,
+            fail_persist: false,
+        }
+    }
+}
+
+impl FileSink for FixtureSink {
+    fn supports_atomic_replace(&self) -> bool {
+        true
+    }
+    fn preflight(&mut self, _path: &Path, len: u64, _replace: bool) -> Result<(), CliError> {
+        self.calls.push("preflight");
+        if len > self.capacity {
+            return Err(CliError::failed(format!(
+                "file needs {len} bytes, only {} fit",
+                self.capacity
+            )));
+        }
+        Ok(())
+    }
+    fn stage(&mut self, _path: &Path, _replace: bool) -> Result<(), CliError> {
+        self.calls.push("stage");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&self.staging)
+            .unwrap();
+        self.staged = Some(file);
+        self.written = 0;
+        Ok(())
+    }
+    fn write_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), CliError> {
+        self.calls.push("write_at");
+        assert_eq!(offset, self.written);
+        assert!(bytes.len() <= CHUNK);
+        if self.fail_write_at == Some(offset) {
+            return Err(CliError::failed("device write failed"));
+        }
+        if bytes.iter().any(|byte| *byte != 0) {
+            let file = self.staged.as_mut().unwrap();
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            file.write_all(bytes).unwrap();
+        }
+        self.written += bytes.len() as u64;
+        Ok(())
+    }
+    fn persist(&mut self) -> Result<(), CliError> {
+        self.calls.push("persist");
+        if self.fail_persist {
+            return Err(CliError::failed("device flush failed"));
+        }
+        let file = self.staged.as_mut().unwrap();
+        file.set_len(self.written).unwrap();
+        file.sync_all().unwrap();
+        Ok(())
+    }
+    fn read_at(&mut self, _offset: u64, _bytes: &mut [u8]) -> Result<usize, CliError> {
+        unreachable!()
+    }
+    fn publish(&mut self, replace: bool) -> Result<bool, CliError> {
+        self.calls.push("publish");
+        if !replace && self.image.exists() {
+            return Err(CliError::failed("exists"));
+        }
+        self.staged.take();
+        #[cfg(windows)]
+        if self.image.exists() {
+            fs::remove_file(&self.image).unwrap();
+        }
+        fs::rename(&self.staging, &self.image).unwrap();
+        Ok(replace && self.image.exists())
+    }
+    fn abort(&mut self) -> Result<(), CliError> {
+        self.calls.push("abort");
+        self.staged.take();
+        match fs::remove_file(&self.staging) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(CliError::failed(error.to_string())),
+        }
+    }
+}
+
+#[test]
+fn staged_source_spools_a_large_counting_reader_in_bounded_memory() {
+    let dir = scratch_dir("spool-memory");
+    let _guard = ScratchGuard(dir.clone());
+    let mut reader = CountingPatternReader::new(STAGED_LEN);
+    let mut source = None;
+    let peak = heap_peak(|| {
+        source = Some(
+            StagedSource::spool(
+                &mut reader,
+                SpoolLimits {
+                    max_len: Some(STAGED_LEN),
+                    dir: Some(dir.clone()),
+                },
+            )
+            .unwrap(),
+        );
+    });
+    let mut source = source.unwrap();
+    assert_eq!(source.len(), STAGED_LEN);
+    assert!(!source.is_empty());
+    assert!(
+        reader.largest_read <= CHUNK,
+        "{} > {CHUNK}",
+        reader.largest_read
+    );
+    assert!(peak < 4 << 20, "spooling peak heap was {peak}");
+    // The spool is unlinked while it is in use.
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    let mut out = vec![0u8; 64 * 1024];
+    let mut offset = 0u64;
+    {
+        let mut read = source.reader().unwrap();
+        loop {
+            let n = read.read(&mut out).unwrap();
+            if n == 0 {
+                break;
+            }
+            for (i, byte) in out[..n].iter().enumerate() {
+                let at = offset + i as u64;
+                if *byte != staged_byte(at, STAGED_LEN) {
+                    panic!(
+                        "spool byte at {at} was {byte:#x}, expected {:#x}",
+                        staged_byte(at, STAGED_LEN)
+                    );
+                }
+            }
+            offset += n as u64;
+        }
+    }
+    assert_eq!(offset, STAGED_LEN);
+    drop(source);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn oversized_input_leaves_sparse_fixture_byte_identical() {
+    let dir = scratch_dir("oversized");
+    let _guard = ScratchGuard(dir.clone());
+    let image = dir.join("image");
+    let fixture_len = 4 * CHUNK as u64;
+    sparse_fixture(&image, fixture_len);
+    let before = file_sha256(&image);
+
+    // Spool limit refuses before any image is opened, leaving no spool name.
+    let mut reader = CountingPatternReader::new(3 * CHUNK as u64);
+    let error = StagedSource::spool(
+        &mut reader,
+        SpoolLimits {
+            max_len: Some(2 * CHUNK as u64),
+            dir: Some(dir.clone()),
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(error.message.contains("over the"), "{}", error.message);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    assert_eq!(file_sha256(&image), before);
+
+    // A sink preflight refuses an oversized known length before stage/write.
+    let big = dir.join("big-sparse-source");
+    File::create(&big)
+        .unwrap()
+        .set_len(fixture_len + 1)
+        .unwrap();
+    let mut source = StagedSource::from_path(&big).unwrap();
+    let mut sink = FixtureSink::new(&image, fixture_len, "oversized");
+    let known_len = source.len();
+    let mut input = source.reader().unwrap();
+    let error = transfer::import_stream_known(
+        &mut input,
+        Some(&mut sink),
+        Path::new("/big"),
+        true,
+        known_len,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, 1);
+    assert!(error.message.contains("only"), "{}", error.message);
+    assert_eq!(sink.calls, ["preflight", "abort"]);
+    assert!(!sink.calls.contains(&"stage"));
+    assert_eq!(file_sha256(&image), before);
+}
+
+#[test]
+fn read_failure_leaves_sparse_fixture_byte_identical() {
+    let dir = scratch_dir("read-failure");
+    let _guard = ScratchGuard(dir.clone());
+    let image = dir.join("image");
+    let fixture_len = 4 * CHUNK as u64;
+    sparse_fixture(&image, fixture_len);
+    let before = file_sha256(&image);
+
+    // Failure while spooling is reported before the sink exists.
+    let mut reader = CountingPatternReader::failing_at(2 * CHUNK as u64, CHUNK as u64 + 1);
+    let error = StagedSource::spool(
+        &mut reader,
+        SpoolLimits {
+            max_len: Some(fixture_len),
+            dir: Some(dir.clone()),
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error.message.contains("input failed at byte"),
+        "{}",
+        error.message
+    );
+    assert_eq!(file_sha256(&image), before);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+    // Failure at every read boundary aborts staging and leaves the image alone.
+    for fail_at in [
+        0,
+        CHUNK as u64 - 1,
+        CHUNK as u64,
+        CHUNK as u64 + 1,
+        fixture_len,
+    ] {
+        let mut reader = CountingPatternReader::failing_at(fixture_len, fail_at);
+        let mut sink = FixtureSink::new(&image, fixture_len + CHUNK as u64, "read-failure");
+        let error = transfer::import_stream_known(
+            &mut reader,
+            Some(&mut sink),
+            Path::new("/file"),
+            true,
+            fixture_len,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, 1);
+        assert!(
+            error.message.contains("input failed at byte"),
+            "{fail_at}: {}",
+            error.message
+        );
+        assert_eq!(
+            sink.calls.last(),
+            Some(&"abort"),
+            "{fail_at}: {:?}",
+            sink.calls
+        );
+        assert!(!sink.calls.contains(&"publish"));
+        assert_eq!(file_sha256(&image), before, "fail_at {fail_at}");
+    }
+}
+
+#[test]
+fn staged_write_flush_and_resume_into_sparse_fixture() {
+    let dir = scratch_dir("write-flush-resume");
+    let _guard = ScratchGuard(dir.clone());
+    let image = dir.join("image");
+    let fixture_len = STAGED_LEN + 2 * CHUNK as u64;
+    sparse_fixture(&image, fixture_len);
+    let before = file_sha256(&image);
+
+    let mut reader = CountingPatternReader::new(STAGED_LEN);
+    let mut source = StagedSource::spool(
+        &mut reader,
+        SpoolLimits {
+            max_len: Some(fixture_len),
+            dir: Some(dir.clone()),
+        },
+    )
+    .unwrap();
+
+    // First attempt fails mid-write; abort leaves the old image byte-identical.
+    let mut write_sink = FixtureSink::new(&image, fixture_len, "write");
+    write_sink.fail_write_at = Some(CHUNK as u64);
+    let peak = heap_peak(|| {
+        let mut input = source.reader().unwrap();
+        let error = transfer::import_stream_known(
+            &mut input,
+            Some(&mut write_sink),
+            Path::new("/big"),
+            true,
+            STAGED_LEN,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, 1);
+    });
+    assert_eq!(
+        write_sink.calls,
+        ["preflight", "stage", "write_at", "write_at", "abort"]
+    );
+    assert_eq!(file_sha256(&image), before);
+    assert!(peak < 4 << 20, "import peak heap was {peak}");
+
+    // Second attempt writes everything, then flush (persist) fails.
+    let mut flush_sink = FixtureSink::new(&image, fixture_len, "flush");
+    flush_sink.fail_persist = true;
+    {
+        let mut input = source.reader().unwrap();
+        let error = transfer::import_stream_known(
+            &mut input,
+            Some(&mut flush_sink),
+            Path::new("/big"),
+            true,
+            STAGED_LEN,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, 1);
+    }
+    assert_eq!(flush_sink.calls.last(), Some(&"abort"));
+    assert!(!flush_sink.calls.contains(&"publish"));
+    assert_eq!(flush_sink.written, STAGED_LEN);
+    assert_eq!(file_sha256(&image), before);
+
+    // Third attempt resumes from offset zero and publishes atomically.
+    let mut ok_sink = FixtureSink::new(&image, fixture_len, "ok");
+    {
+        let mut input = source.reader().unwrap();
+        let copied = transfer::import_stream_known(
+            &mut input,
+            Some(&mut ok_sink),
+            Path::new("/big"),
+            true,
+            STAGED_LEN,
+        )
+        .unwrap();
+        assert_eq!(copied.bytes, STAGED_LEN);
+        assert!(copied.replaced);
+    }
+    assert_eq!(ok_sink.calls.first(), Some(&"preflight"));
+    assert_eq!(ok_sink.calls.last(), Some(&"publish"));
+    assert!(!ok_sink.calls.contains(&"abort"));
+    assert_eq!(fs::metadata(&image).unwrap().len(), STAGED_LEN);
+    let mut found = File::open(&image).unwrap();
+    let mut first = [0u8; 1];
+    found.read_exact(&mut first).unwrap();
+    assert_eq!(first[0], 0xA5);
+    found.seek(SeekFrom::Start(3 * CHUNK as u64 + 7)).unwrap();
+    let mut guard = [0u8; 3];
+    found.read_exact(&mut guard).unwrap();
+    assert_eq!(&guard, &[0x5A, 0, 0]);
+    found.seek(SeekFrom::Start(STAGED_LEN - 1)).unwrap();
+    let mut last = [0u8; 1];
+    found.read_exact(&mut last).unwrap();
+    assert_eq!(last[0], 0x3C);
+    assert_ne!(file_sha256(&image), before);
 }
