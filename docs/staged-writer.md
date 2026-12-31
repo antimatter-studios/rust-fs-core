@@ -1,7 +1,12 @@
 # Staged streaming writes for large files
 
-Status: **proposal, for maintainer approval** (issue #550). Nothing here is
-implemented yet. Where it says "today", it describes `main` on 2026-12-04.
+Status: **core half implemented, driver routing open** (issue #550, owner
+approved 2026-12-31). `fs_core::cli::transfer` now has `StagedSource`,
+`SpoolLimits`, `FileSink::preflight` and `import_stream_known`, with focused
+tests in `tests/transfer_import.rs`. Driver write CLIs still call their
+slice-based methods; the per-driver work in "Order of work" remains. `RangeSink`
+and the three open decisions below are still design. Where this says "today",
+it describes the drivers' behavior when the design was written (2026-12-04).
 
 ## The problem
 
@@ -264,7 +269,9 @@ Per driver, on sparse fixtures (a 1 TiB sparse image, created with `set_len`):
 
 1. Core: `StagedSource` and `SpoolLimits`, moved from XFS's spool, plus
    `FileSink::preflight` with its default, and `import_stream_known`. Core tests
-   as above. (`feat:`)
+   as above. (`feat:`) — **done in the core PR for #550**: bounded spooling and
+   a counting reader, oversized/read-failure image-hash checks on a sparse
+   fixture, and write/flush/resume through the sink.
 2. Per driver, one pull request each: implement `space` and `preflight`, route
    `write` through the sink, and keep the slice methods. ext4 first: it has the
    most complete sink.

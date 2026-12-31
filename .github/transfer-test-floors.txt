@@ -19,7 +19,8 @@ transfer_cancel 1
 # #262 adds three portable read-back verification cases.
 # #261 adds two portable free-space cases.
 # #365 adds two portable stdin free-space cases.
-transfer_import 29
+# #550 adds four portable staged-source/staged-import cases.
+transfer_import 33
 # #264 adds eight portable recursive-import cases and a Unix symlink case.
 # #267 adds three Unix hard-link, symbolic-link and time capability cases.
 transfer_import_tree 8
