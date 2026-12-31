@@ -38,22 +38,36 @@
 # parser and the same rules, writing nothing, plus one more -- the page holds
 # no Unreleased of its own, because an unreleased row is a fragment.
 #
+# features-publish.sh is this with --publish: where every merge is a release
+# and fragments are never gathered (docs/release-by-tag.md), it prints the
+# page as of a commit from that commit's own features.d/ fragments and tags,
+# mapping each `Unreleased (#N)` in a Since cell to the vX.Y.Z tag on pull
+# request N's commit and leaving the committed page frozen. An Unreleased
+# whose PR has no tag stays Unreleased; one with no (#N), or naming a pull
+# request whose commit is not in the history, is refused.
+#
 # Python 3 (standard library only) reads the tables: splitting a row into
 # cells and holding every edit until all of them are known to apply is what
 # awk does differently on every runner. ci-gate.sh already needs python3.
 #
 # Usage: features-gather.sh VERSION   apply the fragments as release VERSION
 #        features-gather.sh --check   check them, writing nothing
+#        features-gather.sh --publish [COMMIT]  print the rendered page
 #   VERSION  e.g. 0.3.10 (a leading v is dropped)
 #   FS_CORE_CALLER names the repository when run in place from rust-fs-core.
 set -euo pipefail
 
 mode=gather
 version=""
+commit=""
 if [ "${1:-}" = "--check" ]; then
     mode=check
     tool=features-check
     [ $# -eq 1 ] || { echo "usage: features-check.sh" >&2; exit 2; }
+elif [ "${1:-}" = "--publish" ]; then
+    mode=publish
+    tool=features-publish
+    [ $# -le 2 ] || { echo "usage: features-publish.sh [COMMIT]" >&2; exit 2; }
 else
     tool=features-gather
     [ $# -eq 1 ] || { echo "usage: features-gather.sh VERSION" >&2; exit 2; }
@@ -66,15 +80,22 @@ fi
 ROOT="${FS_CORE_CALLER:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 DIR="$ROOT/features.d"
 
+if [ "$mode" = publish ]; then
+    commit_arg="${2:-HEAD}"
+    commit="$(git -C "$ROOT" rev-parse --verify --quiet "$commit_arg^{commit}" 2>/dev/null)" ||
+        { echo "features-publish: '$commit_arg' is not a commit" >&2; exit 1; }
+fi
+
 command -v python3 >/dev/null || { echo "$tool: python3 is required" >&2; exit 2; }
 
-if ! python3 - "$mode" "$ROOT" "$version" <<'PY'
+if ! python3 - "$mode" "$ROOT" "$version" "$commit" <<'PY'
 import os
 import re
+import subprocess
 import sys
 
-mode, root, version = sys.argv[1], sys.argv[2], sys.argv[3]
-tool = "features-check" if mode == "check" else "features-gather"
+mode, root, version, commit = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+tool = "features-publish" if mode == "publish" else ("features-check" if mode == "check" else "features-gather")
 page_rel = "docs/features.md"
 page_path = os.path.join(root, page_rel)
 frag_dir = os.path.join(root, "features.d")
@@ -134,36 +155,88 @@ class Section:
         self.name, self.line, self.tables = name, line, []
 
 
+# --- Reading the tree: working tree for check/gather, COMMIT for publish. ---
+frag_contents = {}
+
+
+def run_git(*args):
+    return subprocess.run(
+        ["git", "-C", root, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def git_out(*args):
+    p = run_git(*args)
+    if p.returncode != 0:
+        print("%s: git %s: %s" % (tool, " ".join(args), p.stderr.strip()), file=sys.stderr)
+        sys.exit(1)
+    return p.stdout
+
+
+if mode == "publish":
+    kind = run_git("cat-file", "-t", "%s:%s" % (commit, page_rel))
+    page_text = git_out("show", "%s:%s" % (commit, page_rel)) if kind.returncode == 0 and kind.stdout.strip() == "blob" else None
+    kind = run_git("cat-file", "-t", "%s:features.d" % commit)
+    frag_is_dir = kind.returncode == 0 and kind.stdout.strip() == "tree"
+    entries = {}
+    if frag_is_dir:
+        listing = git_out("ls-tree", "-z", "%s:features.d" % commit)
+        for entry in listing.split("\0"):
+            if not entry:
+                continue
+            meta, name = entry.split("\t", 1)
+            entries[name] = meta.split()[1]
+else:
+    frag_is_dir = os.path.isdir(frag_dir)
+    entries = {}
+    if frag_is_dir:
+        for name in os.listdir(frag_dir):
+            path = os.path.join(frag_dir, name)
+            if os.path.isdir(path):
+                entries[name] = "tree"
+            elif os.path.isfile(path):
+                entries[name] = "blob"
+            else:
+                entries[name] = "other"
+    page_text = None
+    if os.path.isfile(page_path):
+        with open(page_path, encoding="utf-8") as f:
+            page_text = f.read()
+
 # --- The fragments: every file under features.d/ but its README. ----------
 fragments = []
-if os.path.isdir(frag_dir):
-    for name in sorted(os.listdir(frag_dir)):
-        path = os.path.join(frag_dir, name)
-        if name in ("README.md", ".gitkeep"):
-            continue
-        if not name.endswith(".md"):
-            problem("features.d/%s is not a fragment: only *.md fragments and README.md belong there" % name)
-        elif not os.path.isfile(path):
-            problem("features.d/%s is not a file" % name)
-        else:
-            fragments.append(name)
+for name in sorted(entries):
+    if name in ("README.md", ".gitkeep"):
+        continue
+    if not name.endswith(".md"):
+        problem("features.d/%s is not a fragment: only *.md fragments and README.md belong there" % name)
+    elif entries[name] != "blob":
+        problem("features.d/%s is not a file" % name)
+    else:
+        fragments.append(name)
+        if mode == "publish":
+            frag_contents[name] = git_out("show", "%s:features.d/%s" % (commit, name))
 
-if not os.path.isfile(page_path):
+if page_text is None:
     if fragments:
         problem("features.d/ holds %d fragment(s) but there is no %s to apply them to" % (len(fragments), page_rel))
     for p in problems:
         print("%s: %s" % (tool, p), file=sys.stderr)
     if problems:
         sys.exit(1)
+    if mode == "publish":
+        sys.exit(0)
     print("%s: no %s, nothing to %s" % (tool, page_rel, "check" if mode == "check" else "gather"))
     sys.exit(0)
 
-if mode == "check" and not os.path.isdir(frag_dir):
+if mode == "check" and not frag_is_dir:
     problem("there is no features.d/: a pull request records its rows there, one fragment per pull request, and a release applies them to %s" % page_rel)
 
 # --- The page: its `## ` sections and the tables under them. --------------
-with open(page_path, encoding="utf-8") as f:
-    lines = f.read().split("\n")
+lines = page_text.split("\n")
 
 sections, tables, section, fence, i = [], [], None, False, 0
 while i < len(lines):
@@ -215,8 +288,11 @@ class Edit:
 edits = []
 for name in fragments:
     where = "features.d/" + name
-    with open(os.path.join(frag_dir, name), encoding="utf-8") as f:
-        flines = f.read().split("\n")
+    if mode == "publish":
+        flines = frag_contents[name].split("\n")
+    else:
+        with open(os.path.join(frag_dir, name), encoding="utf-8") as f:
+            flines = f.read().split("\n")
     heading, counted, rename, headings = None, 0, None, 0
 
     def close_heading():
@@ -343,21 +419,69 @@ if mode == "check":
 if problems:
     for p in problems:
         print("%s: %s" % (tool, p), file=sys.stderr)
-    print("%s: %d problem(s)%s" % (tool, len(problems), "" if mode == "check" else "; nothing was changed"), file=sys.stderr)
+    print("%s: %d problem(s)%s" % (tool, len(problems), "" if mode in ("check", "publish") else "; nothing was changed"), file=sys.stderr)
     sys.exit(1)
 
 if mode == "check":
     print("%s: %d fragment(s) in features.d/, each applies to %s, and the page holds no Unreleased row of its own" % (tool, len(fragments), page_rel))
     sys.exit(0)
 
+if mode == "publish":
+    pr_commits = {}
+    log = git_out("log", "--first-parent", "--format=%H%x00%s", commit)
+    for line in log.split("\n"):
+        if "\x00" not in line:
+            continue
+        sha, subject = line.split("\x00", 1)
+        match = re.search(r"\(#(\d+)\)\s*$", subject)
+        if match:
+            pr_commits.setdefault(match.group(1), set()).add(sha)
+    commit_versions = {}
+    for tag in git_out("tag", "--merged", commit, "-l", "v*").split():
+        v = tag[1:]
+        if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", v):
+            continue
+        p = run_git("rev-list", "-n", "1", tag)
+        if p.returncode != 0:
+            continue
+        commit_versions.setdefault(p.stdout.strip(), []).append(v)
+    pr_versions = {}
+    for number, shas in pr_commits.items():
+        versions = []
+        for sha in shas:
+            versions.extend(commit_versions.get(sha, []))
+        if versions:
+            pr_versions[number] = max(set(versions), key=lambda v: tuple(int(part) for part in v.split(".")))
+
 # --- Write: every edit is known to apply. ---------------------------------
 shipped = [0]
+UNRELEASED_PR = re.compile(r"\bUnreleased\b(?:[ \t]*\(#(\d+)\))?")
+
+
+def publish_since(cell, key):
+    def replace(match):
+        number = match.group(1)
+        if number is None:
+            problem("`%s` says Unreleased under Since without a pull request number (#N), so no tag can be mapped" % key)
+            return match.group(0)
+        if number not in pr_commits:
+            problem("`%s` names pull request #%s, whose commit is not in this history" % (key, number))
+            return match.group(0)
+        v = pr_versions.get(number)
+        if v is None:
+            return match.group(0)
+        return "%s (#%s)" % (v, number)
+
+    return UNRELEASED_PR.sub(replace, cell)
 
 
 def emit(table, cells, original=None):
     if unreleased(table, cells):
         cells = list(cells)
-        cells[table.since] = UNRELEASED.sub(version, cells[table.since])
+        if mode == "publish":
+            cells[table.since] = publish_since(cells[table.since], cells[0])
+        else:
+            cells[table.since] = UNRELEASED.sub(version, cells[table.since])
         shipped[0] += 1
         return render(cells)
     return original if original is not None else render(cells)
@@ -384,6 +508,15 @@ for idx in range(len(lines) + 1):
         out.append(emit(table, plan["replace"][idx]))
     else:
         out.append(emit(table, split_row(lines[idx]), lines[idx]))
+
+if mode == "publish":
+    if problems:
+        for p in problems:
+            print("%s: %s" % (tool, p), file=sys.stderr)
+        print("%s: %d problem(s)" % (tool, len(problems)), file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write("\n".join(out))
+    sys.exit(0)
 
 with open(page_path, "w", encoding="utf-8") as f:
     f.write("\n".join(out))
