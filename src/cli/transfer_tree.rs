@@ -5,6 +5,7 @@ use crate::cli::listing::MAX_DEPTH;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::io::{BufRead, BufReader, BufWriter};
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
@@ -262,6 +263,49 @@ impl TreeOptions {
         })
     }
 }
+/// Opt-in on-disk per-item report for a tree export. When `items_file` is set,
+/// each item is written to that local file as one JSON object per line (JSON
+/// Lines), in the same order and with the same fields as the in-memory
+/// `items` array, and the returned outcome reports `items_file` and
+/// `items_count` instead of retaining `items` in memory. Memory stays bounded
+/// for a wide directory; directory items are kept until their deferred times
+/// are settled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeReportOptions {
+    /// Local JSON Lines file receiving one record per visited item.
+    pub items_file: Option<PathBuf>,
+}
+impl TreeReportOptions {
+    /// Parse [`export_args_with_items_report`]; older argument sets select none.
+    pub fn from_matches(m: &ArgMatches) -> Result<Self, CliError> {
+        Ok(Self {
+            items_file: m
+                .try_get_one::<PathBuf>("items-report")
+                .ok()
+                .flatten()
+                .cloned(),
+        })
+    }
+}
+/// Tree arguments with an opt-in local `--items-report FILE` for JSON Lines
+/// per-item results instead of retaining every item in the outcome.
+pub fn export_args_with_items_report() -> [Arg; 7] {
+    let [path, dest, replace, verify, recursive, depth] = export_args_with_tree();
+    [
+        path,
+        dest,
+        replace,
+        verify,
+        recursive,
+        depth,
+        Arg::new("items-report")
+            .long("items-report")
+            .value_name("FILE")
+            .value_parser(clap::value_parser!(PathBuf))
+            .help("Write per-item results to a local JSON Lines file instead of retaining them in the report"),
+    ]
+}
+
 /// Export arguments including verification, recursion and a depth bound.
 pub fn export_args_with_tree() -> [Arg; 6] {
     let [path, dest, replace, verify] = export_args_with_verify();
@@ -866,6 +910,7 @@ pub fn export_tree_with_xattrs_and_progress(
         source,
         options,
         (links, times, xattrs, SparseOptions::default()),
+        None,
         progress,
         None,
     )
@@ -888,6 +933,189 @@ pub fn export_tree_with_sparse(
         source,
         options,
         (links, times, XattrOptions::default(), sparse),
+        None,
+        progress,
+        None,
+    )
+}
+
+static ITEMS_SPOOL: AtomicU64 = AtomicU64::new(0);
+
+/// Per-item export results: retained in memory by default, or streamed to an
+/// on-disk JSON Lines report. Only directory items are held in memory in
+/// report mode because their times are amended after their children finish;
+/// all other items are spooled in order and merged into the final file.
+struct ReportItems {
+    memory: Vec<Json>,
+    spool: Option<ItemsSpool>,
+    count: usize,
+    last: Option<Json>,
+}
+struct ItemsSpool {
+    target: PathBuf,
+    temp: PathBuf,
+    file: Option<File>,
+    directories: HashMap<usize, Json>,
+}
+impl Drop for ItemsSpool {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+type FinishedItems = Result<(Vec<Json>, Option<(PathBuf, u64)>), CliError>;
+impl ReportItems {
+    fn new(target: Option<&Path>) -> Result<Self, CliError> {
+        if let Some(target) = target {
+            let mut last_error = None;
+            for _ in 0..16 {
+                let temp = std::env::temp_dir().join(format!(
+                    "fs-core-tree-items-{}-{}.tmp",
+                    std::process::id(),
+                    ITEMS_SPOOL.fetch_add(1, Ordering::Relaxed)
+                ));
+                match OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)
+                {
+                    Ok(file) => {
+                        return Ok(Self {
+                            memory: Vec::new(),
+                            spool: Some(ItemsSpool {
+                                target: target.to_path_buf(),
+                                temp,
+                                file: Some(file),
+                                directories: HashMap::new(),
+                            }),
+                            count: 0,
+                            last: None,
+                        })
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        last_error = Some(e);
+                    }
+                    Err(e) => {
+                        return Err(CliError::failed(format!(
+                            "items report {}: {e}",
+                            target.display()
+                        )))
+                    }
+                }
+            }
+            return Err(CliError::failed(format!(
+                "items report {}: {}",
+                target.display(),
+                last_error
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "could not create spool".into())
+            )));
+        }
+        Ok(Self {
+            memory: Vec::new(),
+            spool: None,
+            count: 0,
+            last: None,
+        })
+    }
+    fn len(&self) -> usize {
+        self.count
+    }
+    fn push(&mut self, item: Json, keep: bool) -> Result<(), CliError> {
+        let index = self.count;
+        self.count += 1;
+        if let Some(spool) = self.spool.as_mut() {
+            self.last = Some(item.clone());
+            if keep {
+                spool.directories.insert(index, item);
+            } else {
+                let file = spool.file.as_mut().expect("open spool");
+                if let Err(e) = writeln!(file, "{}", item.to_compact()) {
+                    return Err(CliError::failed(format!(
+                        "items report {}: {e}",
+                        spool.target.display()
+                    )));
+                }
+            }
+        } else {
+            self.memory.push(item);
+        }
+        Ok(())
+    }
+    fn amend(&mut self, index: usize, note: &str, failed: bool) {
+        let item = if let Some(spool) = self.spool.as_mut() {
+            spool.directories.get_mut(&index)
+        } else {
+            self.memory.get_mut(index)
+        };
+        if let Some(item) = item {
+            amend(item, note, failed);
+        }
+    }
+    fn last(&self) -> Option<&Json> {
+        if self.spool.is_some() {
+            self.last.as_ref()
+        } else {
+            self.memory.last()
+        }
+    }
+    fn finish(mut self) -> FinishedItems {
+        let Some(mut spool) = self.spool.take() else {
+            return Ok((std::mem::take(&mut self.memory), None));
+        };
+        let mut file = spool.file.take().expect("open spool");
+        let fail = |e: io::Error| {
+            CliError::failed(format!("items report {}: {e}", spool.target.display()))
+        };
+        file.flush().map_err(fail)?;
+        file.seek(SeekFrom::Start(0)).map_err(fail)?;
+        let mut reader = BufReader::new(file);
+        let output = File::create(&spool.target).map_err(fail)?;
+        let mut writer = BufWriter::new(output);
+        for index in 0..self.count {
+            if let Some(item) = spool.directories.remove(&index) {
+                writeln!(writer, "{}", item.to_compact()).map_err(fail)?;
+            } else {
+                let mut line = String::new();
+                let read = reader.read_line(&mut line).map_err(fail)?;
+                if read == 0 {
+                    return Err(CliError::failed(format!(
+                        "items report {}: spool ended early",
+                        spool.target.display()
+                    )));
+                }
+                writer.write_all(line.as_bytes()).map_err(fail)?;
+            }
+        }
+        writer.flush().map_err(fail)?;
+        writer.get_ref().sync_all().map_err(fail)?;
+        Ok((Vec::new(), Some((spool.target.clone(), self.count as u64))))
+    }
+}
+
+/// Export a tree with an opt-in on-disk JSON Lines item report. The returned
+/// outcome carries `items_file` and `items_count` instead of `items`, and
+/// memory stays bounded for a wide directory.
+pub fn export_tree_with_items_report(
+    request: &ExportRequest,
+    source: &mut dyn TreeSource,
+    options: TreeOptions,
+    links: LinkOptions,
+    times: TimeOptions,
+    report: TreeReportOptions,
+    progress: &mut Progress<'_>,
+) -> Result<Outcome, CliError> {
+    export_tree_recorded(
+        request,
+        source,
+        options,
+        (
+            links,
+            times,
+            XattrOptions::default(),
+            SparseOptions::default(),
+        ),
+        report.items_file.as_deref(),
         progress,
         None,
     )
@@ -898,6 +1126,7 @@ pub(super) fn export_tree_recorded(
     source: &mut dyn TreeSource,
     options: TreeOptions,
     policies: (LinkOptions, TimeOptions, XattrOptions, SparseOptions),
+    items_report: Option<&Path>,
     progress: &mut Progress<'_>,
     mut ledger: Option<&mut manifest::ExportLedger>,
 ) -> Result<Outcome, CliError> {
@@ -930,7 +1159,7 @@ pub(super) fn export_tree_recorded(
     let mut pending = vec![Pending::Item(root, dest.clone(), metadata, 0usize)];
     let mut directories = HashSet::new();
     let mut files: HashMap<u64, (PathBuf, Copied)> = HashMap::new();
-    let mut items = Vec::new();
+    let mut items = ReportItems::new(items_report)?;
     let mut counts = [0u64; 5];
     let mut verified_skips = 0u64;
     let mut cancel_code = 0;
@@ -956,7 +1185,7 @@ pub(super) fn export_tree_recorded(
                     Err(e) => {
                         counts[rest.status] -= 1;
                         counts[3] += 1;
-                        amend(&mut items[rest.item], &e.message, true);
+                        items.amend(rest.item, &e.message, true);
                         // A failed directory is not given its times.
                         deferred_times.retain(|(_, _, item)| *item != rest.item);
                     }
@@ -965,6 +1194,7 @@ pub(super) fn export_tree_recorded(
             }
         };
         let regular = metadata.kind == TreeKind::File;
+        let directory = metadata.kind == TreeKind::Directory;
         if regular {
             progress.begin_file(&path, Some(metadata.size));
         }
@@ -1158,20 +1388,24 @@ pub(super) fn export_tree_recorded(
                                     3
                                 };
                                 counts[status] += 1;
-                                items.push(Json::object([
-                                    ("parent", Json::from(path.display().to_string())),
-                                    (
-                                        "name",
-                                        Json::from(child.name.to_string_lossy().into_owned()),
-                                    ),
-                                    (
-                                        "status",
-                                        Json::from(
-                                            ["completed", "skipped", "refused", "failed"][status],
+                                items.push(
+                                    Json::object([
+                                        ("parent", Json::from(path.display().to_string())),
+                                        (
+                                            "name",
+                                            Json::from(child.name.to_string_lossy().into_owned()),
                                         ),
-                                    ),
-                                    ("reason", Json::from(e.message)),
-                                ]));
+                                        (
+                                            "status",
+                                            Json::from(
+                                                ["completed", "skipped", "refused", "failed"]
+                                                    [status],
+                                            ),
+                                        ),
+                                        ("reason", Json::from(e.message)),
+                                    ]),
+                                    false,
+                                )?;
                                 if wide {
                                     refused.push_back(position);
                                 }
@@ -1249,23 +1483,26 @@ pub(super) fn export_tree_recorded(
         if regular {
             progress.finish_file(status == 0 || (status == 1 && !matches!(evidence, Json::Null)));
         }
-        if status == 0 && times.preserve_times && metadata.kind == TreeKind::Directory {
+        if status == 0 && times.preserve_times && directory {
             deferred_times.push((local.clone(), metadata, items.len()));
         }
         if let Some(mut rest) = rest {
             (rest.item, rest.status) = (items.len(), status);
             pending.push(Pending::Rest(rest));
         }
-        items.push(Json::object([
-            ("path", Json::from(path.display().to_string())),
-            ("destination", Json::from(local.display().to_string())),
-            (
-                "status",
-                Json::from(["completed", "skipped", "refused", "failed", "cancelled"][status]),
-            ),
-            ("reason", Json::from(reason)),
-            ("copy", evidence),
-        ]));
+        items.push(
+            Json::object([
+                ("path", Json::from(path.display().to_string())),
+                ("destination", Json::from(local.display().to_string())),
+                (
+                    "status",
+                    Json::from(["completed", "skipped", "refused", "failed", "cancelled"][status]),
+                ),
+                ("reason", Json::from(reason)),
+                ("copy", evidence),
+            ]),
+            directory,
+        )?;
         if cancel_code != 0 {
             in_flight = items.last().expect("cancelled item was recorded").clone();
             break;
@@ -1284,9 +1521,10 @@ pub(super) fn export_tree_recorded(
             counts[0] -= 1;
             counts[3] += 1;
         }
-        amend(&mut items[index], &note, failed);
+        items.amend(index, &note, failed);
     }
-    Ok(Outcome::report(Json::object([
+    let (items_memory, items_file) = items.finish()?;
+    let mut report = vec![
         ("completed", Json::from(counts[0])),
         ("skipped", Json::from(counts[1])),
         ("refused", Json::from(counts[2])),
@@ -1325,13 +1563,21 @@ pub(super) fn export_tree_recorded(
                     .collect(),
             ),
         ),
-        ("items", Json::Arr(items)),
-    ]))
-    .with_code(if cancel_code != 0 {
-        cancel_code
-    } else {
-        tree_exit_code(&counts, verified_skips)
-    }))
+    ];
+    match items_file {
+        Some((path, count)) => {
+            report.push(("items_file", Json::from(path.display().to_string())));
+            report.push(("items_count", Json::from(count)));
+        }
+        None => report.push(("items", Json::Arr(items_memory))),
+    }
+    Ok(
+        Outcome::report(Json::object(report)).with_code(if cancel_code != 0 {
+            cancel_code
+        } else {
+            tree_exit_code(&counts, verified_skips)
+        }),
+    )
 }
 
 /// Adds to a reported item's reason, and makes it failed.

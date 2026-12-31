@@ -447,6 +447,7 @@ pub fn export_tree_with_manifest(
         source,
         options,
         Default::default(),
+        None,
         &mut progress,
         ledger.as_mut(),
     )?;
