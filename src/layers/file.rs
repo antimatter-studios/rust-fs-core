@@ -154,8 +154,9 @@ pub trait FileAPI: VolumeAPI {
     /// The root directory.
     fn root(&self) -> Result<Self::Node, Self::Error>;
 
-    /// Lists a directory, without `.` and `..`. Fails with
-    /// [`ApiError::NotADirectory`] on anything else.
+    /// Lists a directory, without `.` and `..`, in the format's native
+    /// on-disk order: the order the directory records its entries in, not a
+    /// sorted copy. Fails with [`ApiError::NotADirectory`] on anything else.
     fn read_dir(&self, directory: &Self::Node) -> Result<Vec<DirEntry<Self::Node>>, Self::Error>;
 
     /// Whether the driver pages directories itself, in bounded memory:
@@ -172,9 +173,10 @@ pub trait FileAPI: VolumeAPI {
 
     /// Lists part of a directory: at most `limit` entries, starting where
     /// `after` says, or at the beginning. The pages in turn hold exactly what
-    /// [`Self::read_dir`] gives, in the same order, so a lookup finds the
-    /// same entry either way. The same cursor gives the same page again, and
-    /// a failed page may be asked for again.
+    /// [`Self::read_dir`] gives, in the same native on-disk order, so a
+    /// visitor or lookup finds the same entries in the same sequence either
+    /// way. The same cursor gives the same page again, and a failed page may
+    /// be asked for again.
     ///
     /// Every page makes progress: one with a `next` is not empty, and `next`
     /// is after `after` in the directory's order. On a damaged directory too,

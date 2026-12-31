@@ -480,3 +480,238 @@ fn a_wide_directory_is_listed_in_a_fixed_amount_of_memory() {
     let whole = visit(&Wide::new(10_000, false));
     assert!(whole > BOUND, "{whole} bytes held");
 }
+
+/// The issue's 1 TiB sparse fixture: a volume whose logical size is one
+/// terabyte and whose single directory's entries are generated from their
+/// index, so no entry table is stored. `files` is a stated 1,000x scale-down
+/// of the issue's 100-million-entry directory.
+const TERABYTE: u64 = 1 << 40;
+const SCALED_WIDE_FILES: u64 = 100_000;
+
+struct SparseFixture {
+    files: u64,
+    unreadable: Option<u64>,
+    pages: Cell<u64>,
+}
+
+impl SparseFixture {
+    fn new(files: u64) -> Self {
+        Self {
+            files,
+            unreadable: None,
+            pages: Cell::new(0),
+        }
+    }
+
+    fn entries(&self, from: u64, to: u64) -> Result<Vec<DirEntry<u64>>, WideError> {
+        (from..to)
+            .map(|index| {
+                if self.unreadable == Some(index) {
+                    return Err(WideError::Unreadable);
+                }
+                let name = format!("file-{index:08}");
+                Ok(DirEntry {
+                    bytes: name.as_bytes().to_vec(),
+                    name,
+                    lossy: false,
+                    kind: NodeKind::File,
+                    size: index,
+                    node: index,
+                })
+            })
+            .collect()
+    }
+}
+
+impl VolumeAPI for SparseFixture {
+    type Error = WideError;
+    type Superblock = ();
+
+    fn format(&self) -> &'static str {
+        "sparse-wide"
+    }
+
+    fn size_bytes(&self) -> u64 {
+        TERABYTE
+    }
+
+    fn read_volume_bytes(&self, _: u64, _: &mut [u8]) -> Result<(), WideError> {
+        Ok(())
+    }
+
+    fn geometry(&self) -> Result<Geometry, WideError> {
+        Ok(Geometry::default())
+    }
+
+    fn superblock(&self) -> Result<(), WideError> {
+        Ok(())
+    }
+
+    fn superblocks(&self) -> Result<Vec<SuperblockCopy<()>>, WideError> {
+        Ok(Vec::new())
+    }
+
+    fn support(&self) -> Result<VolumeSupport, WideError> {
+        Ok(VolumeSupport::default())
+    }
+
+    fn health(&self) -> Result<VolumeHealth, WideError> {
+        Ok(VolumeHealth::from_findings(Vec::new()))
+    }
+}
+
+impl FileAPI for SparseFixture {
+    type Node = u64;
+
+    fn root(&self) -> Result<u64, WideError> {
+        Ok(ROOT)
+    }
+
+    fn read_dir(&self, directory: &u64) -> Result<Vec<DirEntry<u64>>, WideError> {
+        if *directory != ROOT {
+            return Err(ApiError::NotADirectory(directory.to_string()).into());
+        }
+        self.entries(0, self.files)
+    }
+
+    fn pages_directories(&self) -> bool {
+        true
+    }
+
+    fn read_dir_page(
+        &self,
+        directory: &u64,
+        after: Option<&DirCursor>,
+        limit: NonZeroUsize,
+    ) -> Result<DirPage<u64>, WideError> {
+        self.pages.set(self.pages.get() + 1);
+        if *directory != ROOT {
+            return Err(ApiError::NotADirectory(directory.to_string()).into());
+        }
+        let from = match after {
+            None => 0,
+            Some(cursor) => u64::from_be_bytes(
+                cursor
+                    .as_bytes()
+                    .try_into()
+                    .map_err(|_| ApiError::InvalidCursor)?,
+            ),
+        };
+        if from > self.files {
+            return Err(ApiError::InvalidCursor.into());
+        }
+        let to = (from + limit.get() as u64).min(self.files);
+        Ok(DirPage {
+            entries: self.entries(from, to)?,
+            next: (to < self.files).then(|| DirCursor::new(to.to_be_bytes().to_vec())),
+        })
+    }
+
+    fn node_identity(&self, node: &u64) -> Option<Vec<u8>> {
+        Some(node.to_be_bytes().to_vec())
+    }
+
+    fn metadata(&self, node: &u64) -> Result<Metadata, WideError> {
+        Ok(if *node == ROOT {
+            Metadata::new(NodeKind::Directory, 0)
+        } else {
+            Metadata::new(NodeKind::File, *node)
+        })
+    }
+
+    fn read_at(&self, _: &u64, _: u64, _: &mut [u8]) -> Result<usize, WideError> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn a_terabyte_sparse_fixture_enumerates_and_resumes_like_the_vec_path() {
+    let fixture = SparseFixture::new(SCALED_WIDE_FILES);
+    assert_eq!(fixture.size_bytes(), TERABYTE);
+    assert!(fixture.pages_directories());
+    let root = fixture.root().unwrap();
+
+    // The Vec path is the reference: every paged entry, in order, matches it.
+    let listed = fixture.read_dir(&root).unwrap();
+    assert_eq!(listed.len() as u64, SCALED_WIDE_FILES);
+    let mut index = 0usize;
+    fixture
+        .visit_dir(&root, limit(64), &mut |entry| {
+            assert_eq!(entry, listed[index]);
+            index += 1;
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(index as u64, SCALED_WIDE_FILES);
+
+    // A cursor stored from one reading resumes at the same entry on the same
+    // fixture opened again, and the same cursor gives the same page again.
+    let first = fixture.read_dir_page(&root, None, limit(64)).unwrap();
+    assert_eq!(first.entries.len(), 64);
+    let kept = DirCursor::new(first.next.unwrap().as_bytes().to_vec());
+    let reopened = SparseFixture::new(SCALED_WIDE_FILES);
+    let resumed = reopened
+        .read_dir_page(&root, Some(&kept), limit(64))
+        .unwrap();
+    assert_eq!(resumed.entries[0].node, 64);
+    assert_eq!(
+        resumed.entries,
+        fixture
+            .read_dir_page(&root, Some(&kept), limit(64))
+            .unwrap()
+            .entries
+    );
+    assert!(matches!(
+        fixture.read_dir_page(&root, Some(&DirCursor::new(vec![1])), limit(64)),
+        Err(WideError::Api(ApiError::InvalidCursor))
+    ));
+
+    // Paths through lookup resolve and fail exactly as the Vec listing says.
+    for probe in [0, 63, 64, SCALED_WIDE_FILES - 1] {
+        assert_eq!(fixture.lookup(&format!("/file-{probe:08}")).unwrap(), probe);
+    }
+    assert!(matches!(
+        fixture.lookup("/file-00100000").unwrap_err(),
+        WideError::Api(ApiError::NotFound(_))
+    ));
+
+    // An unreadable entry is the same error on both readings, and the paged
+    // path still visits the entries of the pages before it.
+    let mut broken = SparseFixture::new(SCALED_WIDE_FILES);
+    broken.unreadable = Some(70);
+    assert!(matches!(broken.read_dir(&root), Err(WideError::Unreadable)));
+    let mut seen = 0u64;
+    let failed = broken.visit_dir(&root, limit(32), &mut |_| {
+        seen += 1;
+        Ok(ControlFlow::Continue(()))
+    });
+    assert!(matches!(failed, Err(WideError::Unreadable)));
+    assert_eq!(seen, 64);
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn a_terabyte_sparse_fixture_enumerates_in_a_fixed_memory_budget() {
+    use crate::transfer_import::heap_peak;
+
+    const BOUND: usize = 64 << 10;
+    let measure = |files: u64| {
+        let fixture = SparseFixture::new(files);
+        let mut count = 0u64;
+        let peak = heap_peak(|| {
+            fixture
+                .visit_dir(&ROOT, limit(64), &mut |entry| {
+                    count += entry.node + 1;
+                    Ok(ControlFlow::Continue(()))
+                })
+                .unwrap();
+        });
+        assert_eq!(count, files * (files + 1) / 2);
+        peak
+    };
+    let narrow = measure(1_000);
+    let wide = measure(SCALED_WIDE_FILES);
+    assert_eq!(narrow, wide);
+    assert!(wide < BOUND, "{wide} bytes held, bound {BOUND}");
+    assert_eq!(SparseFixture::new(SCALED_WIDE_FILES).size_bytes(), TERABYTE);
+}
