@@ -12,6 +12,29 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-31
+
+### Added
+
+- **A check that no action targets a deprecated Node.js.** `scripts/check-actions-node24.sh`, run in place, reads a repository's `.github` and names each action older than its first Node.js 24 release (#672).
+
+### Changed
+
+- **Every action under `.github` runs on Node.js 24.** `checkout` moves to v7.0.1, `cache` to v6.1.0, `upload-artifact` to v7.0.2 and `download-artifact` to v8.0.2, which need runner 2.327.1 or newer; the shared workflows and composite actions pin exact commits with their release beside them, and the repository's own workflows use the current major tags (#672).
+- **A downloaded artifact whose hash does not match now fails the job instead of warning** (#672).
+
+- The shared workflows and core's own workflows upload artifacts through `.github/actions/upload-artifact`, so an upload waits for the artifact service before its one attempt (#680).
+
+### Fixed
+
+- **An unrelated Windows volume that answers gone no longer stops a transfer.** The mount check asks the read-only flag only of volumes that can change the target's decision; a volume outside the target or its attached drives that answers 433 while still listed is no longer asked, while a relevant volume that stays listed and gone still fails closed with its query, code, count and timing.
+
+- **`install-jq` refuses a kept copy when every host is down.** With neither the releases API nor the release storage answering, nothing outside the cache could tell a verified copy from a replaced one with a rewritten SHA-256; the copy is now refused and the job fails unless a later download recovers.
+
+- Local exports stage privately with unpredictable names, preserve a replaced destination's mode, ownership where permitted and access ACL, and verify and publish from the open file instead of reopening a staging path.
+- The C ABI rejects read and write requests whose length exceeds `isize::MAX` or whose offset plus length overflows `u64` as `OutOfBounds` before constructing a slice.
+- The Linux mount-state probe resolves `zpool` only from fixed absolute locations instead of `PATH`.
+
 ## [0.8.0] — 2026-12-27
 
 ### Added
@@ -1537,7 +1560,8 @@ rather than by recollection.
 - `OwnedRwSlice` and the `fs_core_device_slice_ro` / `_rw` C ABI, for
   addressing a partition inside a whole-disk device.
 
-[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/antimatter-studios/rust-fs-core/compare/v0.7.0...v0.7.1
