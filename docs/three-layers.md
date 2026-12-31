@@ -178,16 +178,20 @@ number, MFT reference with sequence, directory-entry location):
 |---|---|
 | `type Node` | The handle, valid for the volume that issued it. |
 | `root()` | The root directory. |
-| `read_dir(node)` | Entries without `.` and `..`; `ApiError::NotADirectory` on anything else. Each `DirEntry` has a decoded `name`, its `bytes` (the stored bytes on a byte-named format, the UTF-8 of `name` on FAT, exFAT and NTFS), `lossy` when the bytes do not decode, kind, size and node. |
+| `read_dir(node)` | Entries without `.` and `..`, in the format's native on-disk order (not sorted); `ApiError::NotADirectory` on anything else. Each `DirEntry` has a decoded `name`, its `bytes` (the stored bytes on a byte-named format, the UTF-8 of `name` on FAT, exFAT and NTFS), `lossy` when the bytes do not decode, kind, size and node. |
 | `metadata(node)` | `Metadata`: kind, size and, where the format records them, allocated bytes, times, mode, links and attribute bits. |
 | `read_at(node, offset, output)` | Exactly `min(bytes left, output.len())` bytes; 0 at or past the end; `ApiError::IsADirectory` on a directory. |
 
-Provided on top, the same for every driver:
+Provided on top, the same for every driver. A caller discovers whether a
+format pages its directories by asking `pages_directories()`: true means
+`read_dir_page` and `visit_dir` hold bounded pages in the method's native
+on-disk order; false means `visit_dir` is one whole `read_dir`. The paged tree
+export uses the same discovery through `TreeSource::pages_directories()`:
 
 | Item | Contract |
 |---|---|
 | `pages_directories()` | Whether the driver pages directories in bounded memory, counting decode buffers, caches and cursor state. False by default. A driver that does implements the next two. A type that wraps another `FileAPI` forwards all three, or its listings are whole ones. |
-| `read_dir_page(node, after, limit)` | At most `limit` entries and a `DirCursor` to the next page. The pages in turn hold what `read_dir` gives, in its order. A page with a next one is not empty and its cursor is further on; a driver ends its pages on a damaged directory too. `ApiError::Unsupported` by default. |
+| `read_dir_page(node, after, limit)` | At most `limit` entries and a `DirCursor` to the next page. The pages in turn hold what `read_dir` gives, in its native on-disk order. A page with a next one is not empty and its cursor is further on; a driver ends its pages on a damaged directory too. `ApiError::Unsupported` by default. |
 | `node_identity(node)` | Bytes equal for two handles on one object and different otherwise, unchanged while a handle is held. `None` unless the driver pages. The conformance checks compare paged handles with listed ones through it. |
 | `visit_dir(node, page, visit)` | Each entry in turn, stopping when asked: page by page where `pages_directories`, one `read_dir` otherwise. A page over its limit, an empty one with a next page, and cursors that repeat are `ApiError::InvalidPage`. |
 | `lookup_bytes(path)` | Absolute `/`-separated byte paths, empty components ignored, one whole `visit_dir` per component, the first match on `DirEntry::bytes`. A name that is not UTF-8 is found this way. |

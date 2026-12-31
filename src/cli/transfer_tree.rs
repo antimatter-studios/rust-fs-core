@@ -102,8 +102,9 @@ pub trait TreeSource {
     /// Metadata without following links, including for the selected root.
     /// Symbolic links must be `Other`; `symbolic_link` supplies their targets.
     fn metadata(&mut self, path: &Path) -> Result<TreeMetadata, CliError>;
-    /// Children with metadata that does not follow links. Listing failure is
-    /// reported for the directory.
+    /// Children with metadata that does not follow links, in the source's
+    /// native on-disk order -- not a sorted copy. Listing failure is reported
+    /// for the directory.
     fn read_dir(&mut self, path: &Path) -> Result<Vec<TreeEntry>, CliError>;
     /// Whether the source pages directories itself, in bounded memory:
     /// everything [`Self::read_dir_page`] holds is bounded by `limit` and a
@@ -115,8 +116,9 @@ pub trait TreeSource {
     }
     /// Lists part of a directory: at most `limit` children, starting where
     /// `after` says, or at the beginning. The pages in turn hold exactly what
-    /// [`Self::read_dir`] gives, in the same order. The same cursor gives the
-    /// same page again, also after other directories and files were read.
+    /// [`Self::read_dir`] gives, in the same native on-disk order. The same
+    /// cursor gives the same page again, also after other directories and
+    /// files were read.
     ///
     /// A page with a `next` is not empty, and `next` is further on. A source
     /// ends its pages, with an error where it must, on a damaged directory too:
