@@ -1,14 +1,18 @@
-//! Kernel-module and ZFS guest jobs require the KVM runner class (#471).
+//! Kernel-module and KVM jobs require the KVM runner class (#471).
 //!
 //! The self-hosted VPS runners have no `modprobe`, and a container runner
 //! generally cannot load a module on its host at all. Run 44712622276 failed
 //! there with `sudo: modprobe: command not found` and dropped a stack out of the
-//! merge queue. So such a job, on Linux, names GitHub's `ubuntu-24.04`, or takes
-//! its runner from a gate that asks for the `linux-x64-kvm` class, which never
-//! answers a VPS runner: only a KVM runner, or GitHub's `ubuntu-24.04`.
+//! merge queue. So such a job, and any job that boots a harness VM under KVM,
+//! on Linux, names GitHub's `ubuntu-24.04`, or takes its runner from a gate
+//! that asks for the `linux-x64-kvm` class, which never answers a VPS runner:
+//! only a KVM runner, or GitHub's `ubuntu-24.04`.
 //!
 //! The workflows are parsed rather than searched, so a job is judged by its own
-//! `runs-on:` and its own steps, not by a comment that names a command.
+//! `runs-on:` and its own steps, not by a comment that names a command. A
+//! reusable workflow's jobs take `${{ inputs.runner }}` from their caller's
+//! gate, so the reusable driver workflow must also tell callers that its KVM
+//! shapes ask for `linux-x64-kvm`.
 
 use saphyr::{LoadableYamlNode, Yaml};
 use std::path::{Path, PathBuf};
@@ -18,6 +22,9 @@ const HOSTED: &str = "ubuntu-24.04";
 
 /// The gate class such a job may ask for.
 const KVM_CLASS: &str = "linux-x64-kvm";
+
+/// The runner a reusable workflow's job takes from its caller's gate.
+const INPUT_RUNNER: &str = "${{ inputs.runner }}";
 
 const ZFS_SHELL: &str = "bash .github/actions/zfs-guest/shell.sh {0}";
 const ZFS_RUNNER: &str = "bash .github/actions/zfs-guest/ci-runner.sh";
@@ -39,6 +46,26 @@ fn runs_zfs_step(step: &Yaml) -> bool {
 
 fn uses_zfs_guest(job: &Yaml) -> bool {
     steps(job).iter().any(runs_zfs_step)
+        || steps(job).iter().any(|step| {
+            field(step, "uses").and_then(Yaml::as_str) == Some("./.github/actions/zfs-guest")
+        })
+}
+
+/// Whether a job runs the harness VM, which needs KVM: it sets the QEMU engine,
+/// installs the KVM host, or uses the ZFS guest action. The VPS runners have no
+/// KVM, so such a job asks for the KVM class or names `ubuntu-24.04` (#471).
+fn needs_kvm(job: &Yaml) -> bool {
+    field(job, "env")
+        .and_then(|env| field(env, "FLTH_ENGINE"))
+        .and_then(Yaml::as_str)
+        == Some("qemu")
+        || uses_zfs_guest(job)
+        || steps(job).iter().any(|step| {
+            field(step, "name").and_then(Yaml::as_str) == Some("Set up KVM and QEMU")
+                || field(step, "run")
+                    .and_then(Yaml::as_str)
+                    .is_some_and(|run| run.contains("ci-setup-linux.sh"))
+        })
 }
 
 /// This repository's workflow directory.
@@ -133,10 +160,19 @@ fn gate_class(job: &Yaml) -> Option<String> {
     })
 }
 
-/// The module-loading jobs of one workflow that can run on Linux, each with
-/// whether the rule allows where it runs, and what to say if not.
+/// Whether the workflow can be called by another workflow, so its jobs take
+/// `${{ inputs.runner }}` from the caller's gate.
+fn is_reusable(doc: &Yaml) -> bool {
+    field(doc, "on").is_some_and(|on| {
+        on.as_str() == Some("workflow_call") || field(on, "workflow_call").is_some()
+    })
+}
+
+/// The module-loading and KVM jobs of one workflow that can run on Linux, each
+/// with whether the rule allows where it runs, and what to say if not.
 fn judged(text: &str) -> Vec<(String, bool, String)> {
     let docs = Yaml::load_from_str(text).expect("the workflow parses");
+    let reusable = is_reusable(&docs[0]);
     let jobs: Vec<(&Yaml, &Yaml)> = field(&docs[0], "jobs")
         .and_then(|jobs| jobs.as_mapping())
         .expect("a jobs mapping")
@@ -145,7 +181,7 @@ fn judged(text: &str) -> Vec<(String, bool, String)> {
     let mut found = Vec::new();
     for (name, job) in jobs
         .iter()
-        .filter(|(_, job)| loads_modules(job) || uses_zfs_guest(job))
+        .filter(|(_, job)| loads_modules(job) || needs_kvm(job))
     {
         let name = name.as_str().unwrap_or("?").to_string();
         let runs_on = field(job, "runs-on")
@@ -165,7 +201,9 @@ fn judged(text: &str) -> Vec<(String, bool, String)> {
         {
             continue;
         }
-        let allowed = runs_on == HOSTED || class.as_deref() == Some(KVM_CLASS);
+        let allowed = runs_on == HOSTED
+            || class.as_deref() == Some(KVM_CLASS)
+            || (reusable && runs_on == INPUT_RUNNER);
         found.push((
             name,
             allowed,
@@ -179,16 +217,17 @@ fn judged(text: &str) -> Vec<(String, bool, String)> {
 fn every_module_loading_job_runs_where_modules_can_be_loaded() {
     let (checked, offending) = judged_in(&workflows_dir());
     // Fewer would mean the detection stopped finding the jobs, and the test
-    // would pass having checked nothing: ci.yml's coverage job, Linux's one
-    // run of the suite, and release.yml's test job use the ZFS guest.
+    // would pass having checked nothing: ci.yml's coverage job and release.yml's
+    // test job boot the ZFS guest, and the reusable driver workflow's fixtures,
+    // test and guest-smoke jobs boot the harness VM under KVM.
     assert!(
-        checked >= 2,
-        "expected at least 2 module-loading Linux jobs, found {checked}"
+        checked >= 5,
+        "expected at least 5 module-loading or KVM Linux jobs, found {checked}"
     );
     assert!(
         offending.is_empty(),
-        "a job that loads kernel modules names `{HOSTED}` or asks the gate for \
-         `{KVM_CLASS}` (#471):\n{}",
+        "a job that loads kernel modules or needs KVM names `{HOSTED}` or asks \
+         the gate for `{KVM_CLASS}` (#471):\n{}",
         offending.join("\n")
     );
 }
@@ -256,6 +295,71 @@ fn the_rule_refuses_the_vps_class_and_allows_the_kvm_class() {
     };
     assert_eq!(allowed(&literal("ubuntu-24.04")), [true]);
     assert_eq!(allowed(&literal("antimatter-vps-linux-x64")), [false]);
+}
+
+/// The KVM rule can fail: a job that boots the harness VM under KVM, or sets
+/// the ZFS guest action up, is judged by where its runner comes from.
+#[test]
+fn a_kvm_job_asking_for_linux_x64_is_refused() {
+    let kvm = |class: &str| {
+        format!(
+            "jobs:\n  gate:\n    runs-on: antimatter-vps-gate\n    steps:\n      \
+             - run: runner-gate pick {class}\n  work:\n    \
+             runs-on: ${{{{ needs.gate.outputs.runner }}}}\n    steps:\n      \
+             - name: Set up KVM and QEMU\n        \
+               run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh\n"
+        )
+    };
+    let allowed = |text: &str| judged(text).into_iter().map(|j| j.1).collect::<Vec<_>>();
+    assert_eq!(allowed(&kvm("linux-x64")), [false]);
+    assert_eq!(allowed(&kvm("linux-x64-kvm")), [true]);
+
+    let guest = |runner: &str| {
+        format!(
+            "jobs:\n  work:\n    runs-on: {runner}\n    env:\n      \
+             FLTH_ENGINE: qemu\n    steps:\n      \
+             - uses: ./.github/actions/zfs-guest\n"
+        )
+    };
+    assert_eq!(allowed(&guest("ubuntu-24.04")), [true]);
+    assert_eq!(allowed(&guest("antimatter-vps-linux-x64")), [false]);
+}
+
+/// A reusable workflow's KVM jobs take their runner from the caller's gate, so
+/// the workflow must name the class callers have to ask for (#471).
+#[test]
+fn the_reusable_driver_workflow_names_the_kvm_class_for_its_kvm_jobs() {
+    let path = workflows_dir().join("driver-job.yml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let docs = Yaml::load_from_str(&text).expect("the workflow parses");
+    assert!(is_reusable(&docs[0]), "driver-job.yml is callable");
+    let jobs = field(&docs[0], "jobs").and_then(Yaml::as_mapping).unwrap();
+    let mut kvm_jobs: Vec<String> = jobs
+        .iter()
+        .filter(|(_, job)| needs_kvm(job))
+        .map(|(name, job)| {
+            assert_eq!(
+                field(job, "runs-on").and_then(Yaml::as_str),
+                Some(INPUT_RUNNER),
+                "driver-job.yml's `{}` takes its runner from the caller's gate",
+                name.as_str().unwrap_or("?")
+            );
+            name.as_str().unwrap_or("?").to_string()
+        })
+        .collect();
+    kvm_jobs.sort();
+    assert_eq!(
+        kvm_jobs,
+        ["fixtures", "guest-smoke", "test"],
+        "driver-job.yml's KVM jobs are fixtures, test and guest-smoke"
+    );
+    let header = text.split("\njobs:\n").next().unwrap_or(&text);
+    assert!(
+        header.contains(&format!("`{KVM_CLASS}`")),
+        "driver-job.yml's header must tell callers that its KVM jobs ask the \
+         gate for `{KVM_CLASS}` (#471)"
+    );
 }
 
 /// The rule reaches a workflow whatever its file is called (#500).
