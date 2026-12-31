@@ -19,6 +19,7 @@ run from, with the full history and the tags fetched (`fetch-depth: 0`).
 | `release-set-version.sh VERSION` | writes the version into `Cargo.toml` and `Cargo.lock` of the CI checkout |
 | `release-notes.sh TAG` | the changelog fragment of the pull request the tag is on |
 | `changelog-publish.sh [COMMIT]` | the full changelog: generated sections, then the frozen `CHANGELOG.md` |
+| `features-publish.sh [COMMIT]` | the features page: COMMIT's `features.d/` fragments applied to the frozen `docs/features.md`, each `Unreleased (#N)` mapped to the tag on pull request N's commit |
 | `semver-check.sh` with `SEMVER_CHECK_PR_TITLE` | checks the bump the title releases, not `Cargo.toml`'s version |
 
 ## The workflow after a merge
@@ -60,8 +61,13 @@ with that token does. No other credential is needed.
    `release-set-version.sh "$GITHUB_REF_NAME"`, in every job that builds,
    packages or publishes, **before** that job reads the version. Pass
    `--allow-dirty` to `cargo package` and `cargo publish`.
-3. `release.yml`: take the release body from `release-notes.sh` instead of the
-   `CHANGELOG.md` section, and publish `changelog-publish.sh`'s output.
+3. `release.yml` or the workflow that owns the pages: take the release body
+   from `release-notes.sh` instead of the `CHANGELOG.md` section, and publish
+   `changelog-publish.sh`'s output and `features-publish.sh`'s output as the
+   generated changelog and features page, linking them from the README. Both
+   write to standard output and change nothing, so the committed `CHANGELOG.md`
+   and `docs/features.md` stay frozen; `changelog.d/` and `features.d/`
+   fragments are never gathered or deleted.
    The `cli` job that calls `release-cli.yml` passes `version-from-tag: true`
    (with a `core-ref` that carries it): each packaging leg then writes the
    tag's version into its checkout before the build, and the release body is
@@ -74,11 +80,24 @@ with that token does. No other credential is needed.
 6. Check the `release` environment's rules, and that crates.io trusted
    publishing accepts a dispatched run.
 
+## The features page
+
+`features-publish.sh [COMMIT]` prints `docs/features.md` as of COMMIT. It
+applies every fragment in COMMIT's `features.d/` to COMMIT's frozen page in
+file-name order, using the same parser and rules as `features-gather.sh`, and
+replaces each `Unreleased (#N)` in a Since cell with the version of the
+`vX.Y.Z` tag on pull request N's first-parent commit. A pull request whose
+commit carries no version tag (a `ci:`, `docs:` or `test:` title) stays
+`Unreleased (#N)`; an `Unreleased` without a pull request number, or naming a
+pull request whose commit is not in COMMIT's history, is refused. It writes to
+standard output and never edits the committed page or deletes a fragment.
+
+`features-check.sh` still keeps the fragments applicable and the frozen page
+free of its own `Unreleased` rows. `features-gather.sh` remains the release
+step for a repository that has not adopted tag-versioned releases.
+
 ## Not built yet
 
-- The features page: `features-check.sh` and `features-gather.sh` still assume
-  that a release gathers `features.d/`, and refuse two fragments that write one
-  row.
 - The shared block of `AGENTS.md` still describes gathered releases.
 - A sibling that depends on a repository with a placeholder version has to run
   `release-set-version.sh` on its checkout of it.

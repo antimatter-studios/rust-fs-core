@@ -95,6 +95,11 @@ fragments it still moves any `Unreleased` left on the page; with no page and no
 fragments it does nothing. Prose is never touched: only table cells under a
 `Since` header are.
 
+A repository that adopts tag-versioned releases (`docs/release-by-tag.md`)
+never gathers or deletes its fragments: `features-publish.sh [COMMIT]` prints
+the page with every fragment applied and each `Unreleased (#N)` mapped to the
+tag on pull request N's commit, leaving the committed page frozen.
+
 ## Adopting it
 
 One pull request per repository, after a rust-fs-core release carries the
