@@ -74,9 +74,17 @@ for sha in $pending; do
     fi
     current="$(version after "$current" "$kind")"
     git -C "$ROOT" tag --no-sign "v$current" "$sha"
-    if ! git -C "$ROOT" push --quiet "$REMOTE" "refs/tags/v$current"; then
+    if ! push_error="$(git -C "$ROOT" push --quiet "$REMOTE" "refs/tags/v$current" 2>&1)"; then
+        printf '%s\n' "$push_error" >&2
         git -C "$ROOT" tag -d "v$current" >/dev/null
-        die "$REMOTE refused v$current for ${sha:0:12}; fetch the tags and run again"
+        case "$push_error" in
+            *'without `workflows` permission'*)
+                die "$REMOTE refused v$current for ${sha:0:12}: the tag-pushing token needs the \`workflows\` permission because the tagged history changes .github/workflows/ (GITHUB_TOKEN has none; use a GitHub App installation token with Workflows: Read and write, or a classic PAT with the workflow scope), then run again"
+                ;;
+            *)
+                die "$REMOTE refused v$current for ${sha:0:12}; fetch the tags and run again"
+                ;;
+        esac
     fi
     say "v$current tags ${sha:0:12}: \"$title\""
     dispatch "v$current"

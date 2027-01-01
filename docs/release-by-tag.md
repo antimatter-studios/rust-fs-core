@@ -51,7 +51,29 @@ jobs:
 ```
 
 A tag pushed with `GITHUB_TOKEN` starts no workflow; a `workflow_dispatch` made
-with that token does. No other credential is needed.
+with that token does.
+
+### The token that pushes the tag needs the `workflows` permission
+
+GitHub refuses a ref update from a token without the `workflows` permission when
+the commit the ref reaches has changed any file under `.github/workflows/`
+relative to the remote. The job's own `GITHUB_TOKEN` is the GitHub Actions app's
+installation token and has no `workflows` permission -- a workflow's
+`permissions:` map has no `workflows` key -- so in a repository that has ever
+changed a workflow the tag push is rejected with:
+
+```
+refusing to allow a GitHub App to create or update workflow `.github/workflows/...` without `workflows` permission
+```
+
+This is the owner/environment half of the flow, not a script setting: the
+token that pushes the tags must be a GitHub App installation token whose app
+has **Workflows: Read and write** (mint it with `actions/create-github-app-token`
+and give it `permission-workflows: write`, plus `contents: write` and
+`actions: write` for the tag push and `gh workflow run`), or a classic personal
+access token with the `workflow` scope. Pass it to `release-tag.sh` as both
+`GH_TOKEN` and the git `http.https://github.com/.extraheader` credential.
+`release-tag.sh` names the missing permission when GitHub returns that refusal.
 
 ## Changes in an adopting repository
 
