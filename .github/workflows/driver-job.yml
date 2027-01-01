@@ -69,6 +69,14 @@ name: driver-job
 # because `ci-ok` there needs the gate's result. Every job here runs on
 # `inputs.runner` and none names a runner of its own.
 #
+# THE KVM JOBS ASK THE CALLER'S GATE FOR `linux-x64-kvm`. `fixtures`, the
+# `oracle` and `kernel` shapes of `test`, and `guest-smoke` boot the harness VM
+# under KVM, which the self-hosted VPS runners lack (#471). Their caller's gate
+# picks `linux-x64-kvm`, never `linux-x64`; the shapes that need no KVM (`unit`,
+# `lint`, `images`, `test-arm64`, `cli`, `cli-windows`, `semver` and the
+# refusals) may pick `linux-x64`. `tests/module_loading_jobs_hosted.rs` holds
+# this rule.
+#
 # THE REFS ARE THE CALLER'S PINS, CHECKED AND NOT RESTATED. `chore siblings`
 # checks rust-fs-core and fs-linux-test-harness out at the refs the caller's
 # chores.yml states, which is the one place a driver states them (exfat states
