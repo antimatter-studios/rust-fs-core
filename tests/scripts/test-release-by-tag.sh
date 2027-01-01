@@ -192,5 +192,40 @@ case "$(semver)" in
     *) ok "without a title semver-check reads Cargo.toml" ;;
 esac
 
+# --- a token without workflows permission is named --------------------------
+# GitHub refuses a tag push from a token without the workflows permission when
+# the tagged history changes .github/workflows/, with this exact rejection.
+# Telling the operator to fetch the tags and run again is wrong then: the push
+# fails identically until the token carries the permission.
+merge 'fix: W (#5)'
+w="$(git -C "$R" rev-parse HEAD)"
+cat >"$O/hooks/pre-receive" <<'HOOK'
+#!/usr/bin/env bash
+while read -r old new ref; do
+    echo " ! [remote rejected] ${ref#refs/tags/} -> ${ref#refs/tags/} (refusing to allow a GitHub App to create or update workflow \`.github/workflows/ci.yml\` without \`workflows\` permission)" >&2
+    exit 1
+done
+HOOK
+chmod +x "$O/hooks/pre-receive"
+: >"$GH_STUB_LOG"
+if out="$(run release-tag 2>&1)"; then
+    fail "a tag push refused for workflows permission fails the run"
+else
+    ok "a tag push refused for workflows permission fails the run"
+fi
+case "$out" in
+    *"token needs the"*workflows*permission*)
+        ok "the refusal names the missing workflows permission" ;;
+    *) fail "the refusal does not name the token's missing workflows permission: $out" ;;
+esac
+is "the refused tag is not left behind locally" "" "$(tag_of "$w")"
+is "the refused tag is not on the remote" "" "$(git -C "$O" tag --points-at "$w")"
+is "no release starts for a refused tag" "" "$(cat "$GH_STUB_LOG")"
+rm -f "$O/hooks/pre-receive"
+if out="$(run release-tag 2>&1)"; then ok "the tag pushes once the token carries the permission"; else fail "the retry failed: $out"; fi
+is "the retried tag takes the patch" v0.10.3 "$(tag_of "$w")"
+is "the retried tag reaches the remote" v0.10.3 "$(git -C "$O" tag --points-at "$w")"
+is "the retried tag starts its release" "workflow run release.yml --ref v0.10.3" "$(cat "$GH_STUB_LOG")"
+
 [ "$fails" -eq 0 ] || { echo "test-release-by-tag: $fails check(s) failed" >&2; exit 1; }
 echo "test-release-by-tag: all checks passed"
